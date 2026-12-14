@@ -63,8 +63,8 @@ makes the same zips locally.
 - Seeking that restores held notes; speed, loop, mute, solo, Mute All
 - Level meters, key display, per-channel waveforms, scope, tempo and time base
 - Lyrics and titles in UTF-8 or Shift-JIS
-- Instrument and drum sets, including Famicom/NES, Commodore Amiga, Super Nintendo,
-  Sega Genesis, Game Boy, Game Boy Advance and Commander X16 styles, a
+- Instrument and drum sets, including Famicom/NES, Commodore Amiga, Super Nintendo / GBA,
+  Sega Genesis, Game Boy and Commander X16 styles, a
   triangle-wave set, and your own
   SoundFont (.sf2) files; detune, envelopes, mono, low-pass, sample rate,
   audio buffer and redraw rate; saved between runs

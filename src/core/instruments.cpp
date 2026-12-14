@@ -169,22 +169,6 @@ Instrument gameboy(int program) {
     return i;
 }
 
-// Low-rate 8-bit samples mixed in software, with pulse leads beside them.
-Instrument gba(int program) {
-    Instrument i = amiga(program);
-    const Family& f = kFamilies[program / 8];
-    i.decay = f.d;
-    i.vibrato = f.v;
-    i.steps = 0;
-    i.stepped = false;
-    i.cutoff = i.cutoffEnd = 12000;
-    if (program / 8 == 10) {
-        i.osc = Osc::Table;
-        i.wave = program % 2 ? kPulse25 : kSquare;
-    }
-    return i;
-}
-
 // The X16 pairs a YM2151 FM chip with a 16-voice pulse/saw/triangle generator.
 Instrument x16(int program) {
     struct Sound { Osc osc; float duty, pwm; int patch; };
@@ -226,7 +210,6 @@ Instrument snes(int program) {
     i.sustain = f.s;
     i.release = std::max(f.r, 0.1f);
     i.vibrato = f.v;
-    i.cutoff = i.cutoffEnd = 9000;
     const int family = program / 8;
     i.chorus = family == 5 || family == 6 || family == 11 ? 0.11f : 0;
     return i;
@@ -271,9 +254,8 @@ Instrument melodic(InstrumentSet set, int program) {
     if (set == InstrumentSet::Famicom) return famicom(program);
     if (set == InstrumentSet::Amiga) return amiga(program);
     if (set == InstrumentSet::GameBoy) return gameboy(program);
-    if (set == InstrumentSet::Gba) return gba(program);
     if (set == InstrumentSet::X16) return x16(program);
-    if (set == InstrumentSet::Snes) return snes(program);
+    if (set == InstrumentSet::Snes || set == InstrumentSet::Gba) return snes(program);
     if (set == InstrumentSet::Genesis) return genesis(program);
     const Family& f = kFamilies[program / 8];
     Instrument i;
@@ -352,17 +334,13 @@ Instrument percussion(DrumSet set, int key) {
         }
         i.shortNoise = key == 37 || key == 56 || key >= 75;
         i.decay *= 0.8f;
-    } else if (set == DrumSet::Gba) {
-        i.cutoff = i.cutoffEnd = key == 35 || key == 36 ? 3000.f : i.pitch > 0 ? 9000.f : 14000.f;
-        if (i.pitch > 0) i.click = 0.005f;
     } else if (set == DrumSet::X16) {  // generator noise, triangle bodies
         i.steps = 63;
         if (i.pitch > 0) {
             i.osc = Osc::PsgTriangle;
             i.click = 0.01f;
         }
-    } else if (set == DrumSet::Snes) {  // round, filtered hits at a low sample rate
-        i.cutoff = i.cutoffEnd = key == 35 || key == 36 ? 2600.f : i.pitch > 0 ? 7500.f : 12000.f;
+    } else if (set == DrumSet::Snes || set == DrumSet::Gba) {  // round, ringing hits
         if (i.pitch > 0) i.click = 0.006f;
         i.decay *= 1.15f;
     } else if (set == DrumSet::Genesis) {  // punchy 8-bit samples, shift-register hats

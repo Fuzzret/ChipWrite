@@ -63,8 +63,8 @@ Config loadConfig(const std::string& utf8Path) {
         int n = -1;
         number(value, n, 0, 1000000);
         if (key == "engine" && n >= 0 && n < kEngineCount) c.synth.engine = Engine(n);
-        else if (key == "instruments" && n >= 0 && n <= 12) c.synth.instruments = InstrumentSet(n);
-        else if (key == "drums" && n >= 0 && n <= 8) c.synth.drums = DrumSet(n);
+        else if (key == "instruments" && n >= 0 && n <= 12) c.synth.instruments = InstrumentSet(n) == InstrumentSet::Gba ? InstrumentSet::Snes : InstrumentSet(n);
+        else if (key == "drums" && n >= 0 && n <= 8) c.synth.drums = DrumSet(n) == DrumSet::Gba ? DrumSet::Snes : DrumSet(n);
         else if (key == "detune") number(value, c.synth.detuneCents, 0, 20);
         else if (key == "envelopes" && n >= 0) c.synth.envelopes = n != 0;
         else if (key == "mono" && n >= 0) c.synth.mono = n != 0;

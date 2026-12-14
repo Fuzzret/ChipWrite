@@ -5,6 +5,7 @@
 
 namespace cw {
 
+// Gba is no longer offered; it stays so saved numbers keep their meaning, and plays as Snes.
 enum class InstrumentSet { Full, Pulse, Chip, Famicom, Amiga, Snes, Genesis, GameBoy, Gba, X16, SoundFont, Triangle, Custom };  // Chip: one square-ish voice, no shaping
 enum class DrumSet { Standard, Noise, Famicom, Amiga, Snes, Genesis, GameBoy, Gba, X16 };
 

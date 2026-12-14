@@ -542,10 +542,14 @@ void soundSettings(App& app, cw::Settings& s, bool& changed) {
         changed = true;
     }
     ImGui::BeginDisabled(engine != 0);
+    // The lists have no GBA entry (it shares the SNES one), so later places are one lower.
+    const int gbaSet = int(cw::InstrumentSet::Gba), gbaKit = int(cw::DrumSet::Gba);
+    if (set > gbaSet) --set;
     if (ImGui::Combo(tr("Instrument set"), &set,
-                     tr("Full wavetable\0Pulse\0Bare chip\0Famicom / NES\0Commodore Amiga\0Super Nintendo\0"
-                     "Sega Genesis\0Game Boy\0Game Boy Advance\0Commander X16\0SoundFont (.sf2)\0Triangle\0"
+                     tr("Full wavetable\0Pulse\0Bare chip\0Famicom / NES\0Commodore Amiga\0Super Nintendo / GBA\0"
+                     "Sega Genesis\0Game Boy\0Commander X16\0SoundFont (.sf2)\0Triangle\0"
                      "Your drawn wave\0"))) {
+        if (set >= gbaSet) ++set;
         s.instruments = cw::InstrumentSet(set);
         if (set >= 3 && set <= 9) s.drums = cw::DrumSet(set - 1);  // matching kit
         else if (drums >= 2) s.drums = cw::DrumSet::Standard;
@@ -556,11 +560,11 @@ void soundSettings(App& app, cw::Settings& s, bool& changed) {
     ImGui::SameLine();
     const auto& font = app.player.synth.soundFont();
     ImGui::TextUnformatted(font ? cw::toUtf8(font->name.empty() ? tr("loaded") : font->name).c_str() : tr("none loaded"));
-    int kit = int(s.drums);
+    int kit = int(s.drums) > gbaKit ? int(s.drums) - 1 : int(s.drums);
     if (ImGui::Combo(tr("Drum set"), &kit,
-                     tr("Standard\0Noise only\0Famicom / NES\0Commodore Amiga\0Super Nintendo\0Sega Genesis\0"
-                     "Game Boy\0Game Boy Advance\0Commander X16\0"))) {
-        s.drums = cw::DrumSet(kit);
+                     tr("Standard\0Noise only\0Famicom / NES\0Commodore Amiga\0Super Nintendo / GBA\0Sega Genesis\0"
+                     "Game Boy\0Commander X16\0"))) {
+        s.drums = cw::DrumSet(kit >= gbaKit ? kit + 1 : kit);
         changed = true;
     }
     changed |= ImGui::SliderFloat(tr("Detune (cents)"), &s.detuneCents, 0, 20, "%.0f");

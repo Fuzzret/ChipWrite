@@ -834,17 +834,17 @@ void Synth::render(float* stereo, int frames) {
     for (int i = 0; i < kChannels; ++i)
         meter_[i] = std::max(peak[i], meter_[i] * float(std::exp(-frames * dt / 0.15)));
 
-    // The SNES set is heard through a darkened echo.
+    // The SNES set is heard through a light echo.
     if (settings_.instruments == InstrumentSet::Snes && settings_.engine == Engine::Wavetable && !sccMode_ &&
         !echo_.empty()) {
         for (int n = 0; n < frames; ++n) {
             const float l = echo_[echoPos_], r = echo_[echoPos_ + 1];
-            echoLeft_ += (l - echoLeft_) * 0.45f;
-            echoRight_ += (r - echoRight_) * 0.45f;
-            echo_[echoPos_] = stereo[2 * n] + echoRight_ * 0.38f;  // crosses sides
-            echo_[echoPos_ + 1] = stereo[2 * n + 1] + echoLeft_ * 0.38f;
-            stereo[2 * n] += echoLeft_ * 0.35f;
-            stereo[2 * n + 1] += echoRight_ * 0.35f;
+            echoLeft_ += (l - echoLeft_) * 0.85f;
+            echoRight_ += (r - echoRight_) * 0.85f;
+            echo_[echoPos_] = stereo[2 * n] + echoRight_ * 0.25f;  // crosses sides
+            echo_[echoPos_ + 1] = stereo[2 * n + 1] + echoLeft_ * 0.25f;
+            stereo[2 * n] += echoLeft_ * 0.2f;
+            stereo[2 * n + 1] += echoRight_ * 0.2f;
             echoPos_ = (echoPos_ + 2) % echo_.size();
         }
         tail_ = activeVoices() ? rate_ : std::max(0, tail_ - frames);

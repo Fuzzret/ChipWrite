@@ -38,6 +38,10 @@ static int run(int argc, const std::string* argv) {
         if (set >= 0) {
             settings.instruments = cw::InstrumentSet(int(cw::InstrumentSet::Famicom) + set);
             settings.drums = cw::DrumSet(int(cw::DrumSet::Famicom) + set);
+            if (settings.instruments == cw::InstrumentSet::Gba) {  // --gba is the SNES set
+                settings.instruments = cw::InstrumentSet::Snes;
+                settings.drums = cw::DrumSet::Snes;
+            }
         }
         if (triangle) settings.instruments = cw::InstrumentSet::Triangle;
         if (sf2) {
