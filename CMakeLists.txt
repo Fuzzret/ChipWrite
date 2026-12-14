@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ChipWrite VERSION 0.6.0 LANGUAGES C CXX)
+project(ChipWrite VERSION 0.7.0 LANGUAGES C CXX)
 
 # Link the C++ runtime statically, so the programs run without a redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -19,7 +19,7 @@ endif()
 
 add_library(chipcore STATIC
   src/core/config.cpp src/core/consoles.cpp src/core/encode.cpp src/core/effects.cpp src/core/engines.cpp src/core/eq.cpp src/core/pack.cpp src/core/library.cpp src/core/tune.cpp src/core/tracker.cpp
-    src/core/nsf.cpp src/core/gbs.cpp src/core/midiwrite.cpp src/core/presets.cpp src/core/midiin.cpp src/core/playlist.cpp src/core/update.cpp src/core/visual.cpp src/core/instruments.cpp src/core/midi.cpp src/core/player.cpp
+    src/core/nsf.cpp src/core/skin.cpp src/core/gbs.cpp src/core/midiwrite.cpp src/core/presets.cpp src/core/midiin.cpp src/core/playlist.cpp src/core/update.cpp src/core/visual.cpp src/core/instruments.cpp src/core/midi.cpp src/core/player.cpp
   src/core/soundfont.cpp src/core/synth.cpp src/core/text.cpp)
 if(NOT WIN32)
   find_package(Iconv REQUIRED)
@@ -98,7 +98,7 @@ if(CHIPWRITE_GUI)
     src/gui/designer.cpp
     src/gui/visuals.cpp
     src/gui/librarytab.cpp
-    src/gui/lang.cpp
+    src/gui/lang.cpp src/gui/skinview.cpp
     src/gui/shell.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp

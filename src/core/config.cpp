@@ -104,6 +104,7 @@ Config loadConfig(const std::string& utf8Path) {
             if (v >= -128 && v <= 127) c.synth.custom[i] = int8_t(v); });
         else if (key == "channelengines") list(value, kChannels, [&](int i, double v) {
             if (v >= -1 && v < kEngineCount) c.channelEngine[i] = int(v); });
+        else if (key == "skin") c.skin = value;
         else if (key == "theme" && n >= 0 && n <= kThemeCount) c.theme = n;
         else if (key == "colors") list(value, 6, [&](int i, double v) {
             if (v >= 0 && v <= 0xFFFFFF) c.colors[i] = uint32_t(v); });
@@ -167,6 +168,7 @@ bool saveConfig(const Config& c, const std::string& utf8Path) {
     put("videosize", c.videoSize);
     text("videotitle", c.videoTitle);
     text("videobackground", c.videoBackground);
+    text("skin", c.skin);
     text("pack", c.pack);
     for (const auto& s : c.songPresets) text("songpreset", s);
     put("cutoff", c.synth.params.cutoff);

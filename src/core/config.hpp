@@ -18,6 +18,7 @@ struct Config {
     bool waveforms = true;   // waveform column
     std::string soundFont;   // path of the last .sf2 loaded
     int theme = 0;           // built-in index, or kThemeCount for the custom colours
+    std::string skin;        // by name; empty for the plain look with the theme above
     std::array<uint32_t, 6> colors{0x121318, 0x23252F, 0x3D78C8, 0xEDEFF5, 0x5ADCAA, 0xE6C85A};
     int windowWidth = 0, windowHeight = 0;  // 0: the default for the display
     bool maximized = false;

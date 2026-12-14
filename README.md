@@ -38,7 +38,7 @@ itself.
 ## Releasing
 
 Set the version in `CMakeLists.txt`, edit `docs/release-notes.md`, then push a tag
-with the same number (`git tag v0.6.0 && git push origin v0.6.0`). GitHub Actions
+with the same number (`git tag v0.7.0 && git push origin v0.7.0`). GitHub Actions
 builds the zips and the installer and publishes the release. `scripts/package.ps1`
 makes the same zips locally.
 
@@ -64,7 +64,7 @@ makes the same zips locally.
 - Level meters, key display, per-channel waveforms, scope, tempo and time base
 - Lyrics and titles in UTF-8 or Shift-JIS
 - Instrument and drum sets, including Famicom/NES, Commodore Amiga, Super Nintendo / GBA,
-  Sega Genesis, Game Boy and Commander X16 styles, a
+  Sega Genesis / Mega Drive, Game Boy and Commander X16 styles, a
   triangle-wave set, and your own
   SoundFont (.sf2) files; detune, envelopes, mono, low-pass, sample rate,
   audio buffer and redraw rate; saved between runs
@@ -77,6 +77,8 @@ makes the same zips locally.
 - Song editor in the piano roll: start a new song or change one; copy and paste, velocity,
   instruments, tempo, loop sections, undo and Save as MIDI
 - Recording from a MIDI keyboard
+- Skins that change the whole look, including your own with a background picture
+  (Settings, Look, Open skins folder)
 - Plays tracker modules (MOD, XM) and NES and Game Boy rips (NSF, GBS)
 - Interface in English or Japanese
 - Music library with search, favourites and play counts; gapless playback or crossfade

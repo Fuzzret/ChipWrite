@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include "app.hpp"
+#include "skinview.hpp"
 #include "imgui.h"
 #include "shell.hpp"
 #include "text.hpp"
@@ -533,21 +534,28 @@ void helpWindow(App& app) {
     ImGui::End();
 }
 
-void soundSettings(App& app, cw::Settings& s, bool& changed) {
+// Sound engine, instrument set and drum set, under the transport controls.
+void soundBar(App& app) {
+    cw::Settings s = app.player.synth.settings();
+    bool changed = false;
+    ImGui::BeginDisabled(app.player.tune() != nullptr);  // modules bring their own sounds
     int engine = int(s.engine), set = int(s.instruments), drums = int(s.drums);
+    ImGui::SetNextItemWidth(px(165));
     if (ImGui::Combo(tr("Sound engine"), &engine,
                      tr("SCC wavetable\0FM (2 operator)\0Analog (subtractive)\0Phase distortion\0Plucked string\0"
                      "Additive organ\0"))) {
         s.engine = cw::Engine(engine);
         changed = true;
     }
+    flow(px(265));
     ImGui::BeginDisabled(engine != 0);
+    ImGui::SetNextItemWidth(px(175));
     // The lists have no GBA entry (it shares the SNES one), so later places are one lower.
     const int gbaSet = int(cw::InstrumentSet::Gba), gbaKit = int(cw::DrumSet::Gba);
     if (set > gbaSet) --set;
     if (ImGui::Combo(tr("Instrument set"), &set,
                      tr("Full wavetable\0Pulse\0Bare chip\0Famicom / NES\0Commodore Amiga\0Super Nintendo / GBA\0"
-                     "Sega Genesis\0Game Boy\0Commander X16\0SoundFont (.sf2)\0Triangle\0"
+                     "Sega Genesis / Mega Drive\0Game Boy\0Commander X16\0SoundFont (.sf2)\0Triangle\0"
                      "Your drawn wave\0"))) {
         if (set >= gbaSet) ++set;
         s.instruments = cw::InstrumentSet(set);
@@ -556,17 +564,26 @@ void soundSettings(App& app, cw::Settings& s, bool& changed) {
         changed = true;
     }
     ImGui::EndDisabled();
-    if (ImGui::Button(tr("Load SoundFont..."))) showDialog(app, Pick::SoundFont);
-    ImGui::SameLine();
-    const auto& font = app.player.synth.soundFont();
-    ImGui::TextUnformatted(font ? cw::toUtf8(font->name.empty() ? tr("loaded") : font->name).c_str() : tr("none loaded"));
     int kit = int(s.drums) > gbaKit ? int(s.drums) - 1 : int(s.drums);
+    flow(px(255));
+    ImGui::SetNextItemWidth(px(175));
     if (ImGui::Combo(tr("Drum set"), &kit,
-                     tr("Standard\0Noise only\0Famicom / NES\0Commodore Amiga\0Super Nintendo / GBA\0Sega Genesis\0"
+                     tr("Standard\0Noise only\0Famicom / NES\0Commodore Amiga\0Super Nintendo / GBA\0Sega Genesis / Mega Drive\0"
                      "Game Boy\0Commander X16\0"))) {
         s.drums = cw::DrumSet(kit >= gbaKit ? kit + 1 : kit);
         changed = true;
     }
+    if (s.instruments == cw::InstrumentSet::SoundFont && s.engine == cw::Engine::Wavetable) {
+        if (ImGui::Button(tr("Load SoundFont..."))) showDialog(app, Pick::SoundFont);
+        ImGui::SameLine();
+        const auto& font = app.player.synth.soundFont();
+        ImGui::TextUnformatted(font ? cw::toUtf8(font->name.empty() ? tr("loaded") : font->name).c_str() : tr("none loaded"));
+    }
+    ImGui::EndDisabled();
+    if (changed) app.player.synth.setSettings(s);
+}
+
+void soundSettings(App& app, cw::Settings& s, bool& changed) {
     changed |= ImGui::SliderFloat(tr("Detune (cents)"), &s.detuneCents, 0, 20, "%.0f");
     changed |= ImGui::Checkbox(tr("Envelopes"), &s.envelopes);
     changed |= ImGui::Checkbox(tr("Mono output"), &s.mono);
@@ -608,6 +625,24 @@ void engineSettings(cw::Settings& s, bool& changed) {
 }
 
 void displaySettings(App& app) {
+    const cw::Skin* skin = app.skin();
+    if (ImGui::BeginCombo(tr("Skin"), skin ? skin->name.c_str() : tr("No skin"))) {
+        if (ImGui::Selectable(tr("No skin"), !skin)) {
+            app.config.skin.clear();
+            app.restyle = true;
+        }
+        for (const auto& s : app.skins)
+            if (ImGui::Selectable(s.name.c_str(), &s == skin)) {
+                app.config.skin = s.name;
+                app.restyle = true;
+            }
+        ImGui::EndCombo();
+    }
+    if (ImGui::Button(tr("Open skins folder"))) app.deferred.push_back([&app] { openSkinsFolder(app); });
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Reload skins"))) app.deferred.push_back([&app] { loadSkins(app); });
+    ImGui::Separator();
+    ImGui::BeginDisabled(app.skin() != nullptr);  // a skin brings its own colours
     const cw::Theme current = app.theme();
     if (ImGui::BeginCombo(tr("Theme"), current.name)) {
         for (int i = 0; i <= cw::kThemeCount; ++i) {
@@ -636,6 +671,7 @@ void displaySettings(App& app) {
         app.config.theme = cw::kThemeCount;
         app.restyle = true;
     }
+    ImGui::EndDisabled();
     ImGui::Separator();
     ImGui::Checkbox(tr("Show waveforms"), &app.config.waveforms);
     ImGui::SliderInt(tr("Redraws per second"), &app.config.frameRate, 10, 60);
@@ -894,6 +930,7 @@ void applyScale(App& app) {
     app.restyle = false;
     ImGuiStyle style;  // start from unscaled sizes, so rounding never accumulates
     themeColors(style, app.theme());
+    if (const cw::Skin* skin = app.skin()) skinStyle(style, *skin);
     style.FontSizeBase = ImGui::GetStyle().FontSizeBase;
     style.ScaleAllSizes(scale);
     style.FontScaleMain = scale;
@@ -905,8 +942,10 @@ void drawFrame(App& app) {
     const ImGuiViewport* view = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(view->WorkPos);
     ImGui::SetNextWindowSize(view->WorkSize);
+    drawSkinBackdrop(app);
     ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                      ImGuiWindowFlags_NoBringToFrontOnFocus);
+                                      ImGuiWindowFlags_NoBringToFrontOnFocus |
+                                      (app.skin() ? ImGuiWindowFlags_NoBackground : 0));
     shortcuts(app);
     if (app.mini) {
         miniPlayer(app);
@@ -920,7 +959,9 @@ void drawFrame(App& app) {
         discardDialog(app);
         return;
     }
+    drawSkinBanner(app);
     transport(app);
+    soundBar(app);
     drawScope(app);
     const float footer = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
     if (ImGui::BeginTabBar("views")) {

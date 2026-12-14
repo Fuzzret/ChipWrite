@@ -15,6 +15,7 @@
 #include "midiwrite.hpp"
 #include "playlist.hpp"
 #include "presets.hpp"
+#include "skin.hpp"
 #include "text.hpp"
 #include "update.hpp"
 
@@ -899,7 +900,20 @@ static void modules() {
         }
 }
 
+static void skinFiles() {
+    Skin skin;
+    CHECK(parseSkin("\xEF\xBB\xBFname = Mine\r\n; note\r\nbackground=#102030\r\nbase = Ring Visor\r\n"
+                    "ornament = terminal\r\nrounding = 99\r\npicture = a.png\r\nnonsense\r\n", skin));
+    CHECK(skin.name == "Mine" && skin.picture == "a.png");
+    CHECK(skin.colors.background == 0x102030);               // own lines win over the base
+    CHECK(skin.colors.accent == builtinSkins()[0].colors.accent);
+    CHECK(skin.ornament == Ornament::Terminal && skin.rounding == builtinSkins()[0].rounding);
+    CHECK(!parseSkin("banner = no name\naccent = #zz\n", skin));
+    CHECK(!parseSkin("", skin) && skin.name == "Mine");
+}
+
 int main() {
+    skinFiles();
     modules();
     libraryAndFading();
     instruments();

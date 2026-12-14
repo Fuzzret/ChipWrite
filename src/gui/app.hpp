@@ -18,6 +18,7 @@
 #include "player.hpp"
 #include "playlist.hpp"
 #include "presets.hpp"
+#include "skin.hpp"
 #include "update.hpp"
 
 constexpr int kScope = 1024;
@@ -125,6 +126,10 @@ struct App {
     std::vector<uint32_t> pixels;
     std::vector<float> bars;
     bool openVisuals = false, fullscreen = false;
+    std::vector<cw::Skin> skins;  // built in and from the skins folder
+    SDL_Texture* skinPicture = nullptr;
+    std::string skinPictureKey;
+    const cw::Skin* skin() const;  // the chosen one, or null
     bool hasStash = false;  // the sound from before a per-song preset
     cw::SoundPreset stash;
     SDL_Window* window = nullptr;

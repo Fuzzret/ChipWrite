@@ -7,6 +7,7 @@
 #include <filesystem>
 
 #include "app.hpp"
+#include "skinview.hpp"
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
@@ -372,7 +373,18 @@ void App::say(const std::string& text) {
     status = text;
 }
 
+const cw::Skin* App::skin() const {
+    for (const auto& s : skins)
+        if (s.name == config.skin) return &s;
+    return nullptr;
+}
+
 cw::Theme App::theme() const {
+    if (const cw::Skin* s = skin()) {
+        cw::Theme colors = s->colors;
+        colors.name = s->name.c_str();
+        return colors;
+    }
     if (config.theme < cw::kThemeCount) return cw::builtinTheme(config.theme);
     const auto& c = config.colors;
     return {tr("Custom"), c[0], c[1], c[2], c[3], c[4], c[5]};
@@ -745,6 +757,7 @@ int main(int argc, char** argv) {
     auto appStorage = std::make_unique<App>(cw::loadConfig(configPath));
     App& app = *appStorage;
     app.dataDir = dataDir;
+    loadSkins(app);
     setLanguage(app.config.language);
     app.library.load(dataDir + "library.txt");
     if (!app.library.folders.empty() && ordinary) startScan(app);
