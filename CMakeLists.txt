@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
 project(ChipWrite VERSION 0.3 LANGUAGES C CXX)
 
+# Link the C++ runtime statically, so the programs run without a redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)  # the downloaded libraries too
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(CHIPWRITE_CODECS "OGG and FLAC export (downloads the Xiph libraries)" ON)
