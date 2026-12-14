@@ -1,0 +1,41 @@
+// Settings kept between runs, as a small key=value text file.
+#pragma once
+#include <array>
+#include <string>
+#include <vector>
+
+#include "synth.hpp"
+
+namespace cw {
+
+struct Config {
+    Settings synth;
+    float volume = 1.0f;
+    bool loop = false;
+    int frameRate = 60;      // redraws per second
+    int sampleRate = 48000;  // takes effect at the next start
+    int bufferFrames = 0;    // audio buffer, 0 lets the system choose; next start
+    bool waveforms = true;   // waveform column
+    std::string soundFont;   // path of the last .sf2 loaded
+    int theme = 0;           // built-in index, or kThemeCount for the custom colours
+    std::array<uint32_t, 6> colors{0x121318, 0x23252F, 0x3D78C8, 0xEDEFF5, 0x5ADCAA, 0xE6C85A};
+    int windowWidth = 0, windowHeight = 0;  // 0: the default for the display
+    bool maximized = false;
+    std::vector<std::string> recent;  // newest first, at most 10
+    std::vector<std::string> playlist;
+    bool shuffle = false;
+    int repeat = 0;  // Repeat: off, all, one
+    std::array<int, kChannels> channelEngine = [] {
+        std::array<int, kChannels> a{};
+        a.fill(-1);
+        return a;
+    }();
+    std::string midiDevice;
+    int liveProgram = 80;
+};
+
+// A missing or damaged file, or a value out of range, leaves the default.
+Config loadConfig(const std::string& utf8Path);
+bool saveConfig(const Config& config, const std::string& utf8Path);
+
+}  // namespace cw

@@ -1,0 +1,35 @@
+// Colour themes, the note list behind the piano roll, and video frames.
+#pragma once
+#include <cstdint>
+#include <vector>
+
+#include "midi.hpp"
+
+namespace cw {
+
+// Colours are 0xRRGGBB.
+struct Theme {
+    const char* name;
+    uint32_t background, panel, accent, text, meter, wave;
+};
+constexpr int kThemeCount = 8;  // built in; one more, "Custom", follows
+const Theme& builtinTheme(int index);
+
+uint32_t mix(uint32_t a, uint32_t b, float t);           // a at 0, b at 1
+uint32_t channelColor(int channel, const Theme& theme);  // one hue per part
+bool isLight(uint32_t color);
+
+struct Note {
+    float start, end;  // seconds
+    uint8_t channel;   // 0..31
+    uint8_t key, velocity;
+};
+
+// Sorted by start time.
+std::vector<Note> songNotes(const Song& song);
+
+// Draws falling notes over a keyboard into 0x00RRGGBB pixels, top row first.
+void drawVideoFrame(std::vector<uint32_t>& pixels, int width, int height, const std::vector<Note>& notes,
+                    double time, double duration, const Theme& theme);
+
+}  // namespace cw

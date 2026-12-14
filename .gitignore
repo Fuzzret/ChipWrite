@@ -1,0 +1,8 @@
+build*/
+NOTES.md
+*.wav
+*.mp3
+*.mp4
+*.mid
+*.sf2
+settings.ini
