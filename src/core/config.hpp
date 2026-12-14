@@ -32,6 +32,13 @@ struct Config {
     }();
     std::string midiDevice;
     int liveProgram = 80;
+    std::string pack;  // name of the instrument pack in use
+    int visual = 0, videoSize = 0;
+    std::string videoTitle, videoBackground;
+    double between = -1;  // seconds of crossfade; 0 gapless, below 0 a normal stop
+    bool mediaKeys = true;                 // play/pause and skip keys work in the background
+    std::vector<std::string> songPresets;  // "preset name|song path"
+    bool checkUpdates = true;  // ask GitHub for a newer release at startup
 };
 
 // A missing or damaged file, or a value out of range, leaves the default.

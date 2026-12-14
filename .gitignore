@@ -1,4 +1,5 @@
 build*/
+dist/
 NOTES.md
 *.wav
 *.mp3

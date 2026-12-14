@@ -52,6 +52,7 @@ struct Instrument {
     float click = 0;          // seconds of noise before the tone starts
     bool stepped = false;     // samples played without smoothing
     int source = 0;           // sample or FM patch number
+    int user = -1;            // program in the user's instrument pack
     float chorus = 0;         // second sample voice, detuned by this many semitones
     float hold = 0;           // output sample rate in Hz, 0 for full rate
 };

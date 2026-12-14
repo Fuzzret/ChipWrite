@@ -63,6 +63,19 @@ Config loadConfig(const std::string& utf8Path) {
         else if (key == "soundfont") c.soundFont = value;
         else if (key == "reverb") number(value, c.synth.reverb, 0, 2);
         else if (key == "chorus") number(value, c.synth.chorus, 0, 2);
+        else if (key == "transpose") number(value, c.synth.transpose, -24, 24);
+        else if (key == "normalize" && n >= 0) c.synth.normalize = n != 0;
+        else if (key == "tempo") number(value, c.synth.tempo, 0.25, 4);
+        else if (key == "eq") list(value, kBands, [&](int i, double v) {
+            if (v >= -120 && v <= 120) c.synth.eq[i] = float(v / 10); });
+        else if (key == "pack") c.pack = value;
+        else if (key == "visual" && n >= 0 && n <= 2) c.visual = n;
+        else if (key == "videosize" && n >= 0 && n <= 3) c.videoSize = n;
+        else if (key == "videotitle") c.videoTitle = value.substr(0, 120);
+        else if (key == "videobackground") c.videoBackground = value;
+        else if (key == "between") c.between = value.rfind("-", 0) == 0 ? -1 : std::min(12.0, std::max(0, n) * 1.0);
+        else if (key == "mediakeys" && n >= 0) c.mediaKeys = n != 0;
+        else if (key == "songpreset" && c.songPresets.size() < 500) c.songPresets.push_back(value);
         else if (key == "cutoff") number(value, c.synth.params.cutoff, 0.1, 8);
         else if (key == "resonance") number(value, c.synth.params.resonance, 0, 1);
         else if (key == "brightness") number(value, c.synth.params.brightness, 0, 1);
@@ -85,6 +98,7 @@ Config loadConfig(const std::string& utf8Path) {
         else if (key == "playlist") c.playlist.push_back(value);
         else if (key == "shuffle" && n >= 0) c.shuffle = n != 0;
         else if (key == "repeat" && n >= 0 && n <= 2) c.repeat = n;
+        else if (key == "checkupdates" && n >= 0) c.checkUpdates = n != 0;
         else if (key == "mididevice") c.midiDevice = value;
         else if (key == "liveprogram" && n >= 0 && n <= 127) c.liveProgram = n;
     }
@@ -124,6 +138,20 @@ bool saveConfig(const Config& c, const std::string& utf8Path) {
     text("soundfont", c.soundFont);
     put("reverb", c.synth.reverb);
     put("chorus", c.synth.chorus);
+    put("transpose", c.synth.transpose);
+    put("normalize", c.synth.normalize);
+    put("tempo", c.synth.tempo);
+    std::array<int, kBands> eq;  // tenths of a dB, since rows are whole numbers
+    for (int i = 0; i < kBands; ++i) eq[i] = int(c.synth.eq[i] * 10 + (c.synth.eq[i] < 0 ? -0.5f : 0.5f));
+    row("eq", eq);
+    put("mediakeys", c.mediaKeys);
+    put("between", c.between < 0 ? -1 : int(c.between + 0.5));
+    put("visual", c.visual);
+    put("videosize", c.videoSize);
+    text("videotitle", c.videoTitle);
+    text("videobackground", c.videoBackground);
+    text("pack", c.pack);
+    for (const auto& s : c.songPresets) text("songpreset", s);
     put("cutoff", c.synth.params.cutoff);
     put("resonance", c.synth.params.resonance);
     put("brightness", c.synth.params.brightness);
@@ -144,6 +172,7 @@ bool saveConfig(const Config& c, const std::string& utf8Path) {
     put("repeat", c.repeat);
     text("mididevice", c.midiDevice);
     put("liveprogram", c.liveProgram);
+    put("checkupdates", c.checkUpdates);
     out.flush();
     return bool(out);
 }

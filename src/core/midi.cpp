@@ -161,7 +161,7 @@ Song parseMidi(const std::vector<uint8_t>& data) {
             song.tempos.push_back({time, 6e7 / r.tempo});
         }
         if (r.isLyric) {
-            song.lyrics.push_back({time, std::move(r.lyric)});
+            if (!r.lyric.empty()) song.lyrics.push_back({time, std::move(r.lyric)});
         } else if (r.event.status) {
             r.event.time = time;
             song.events.push_back(std::move(r.event));

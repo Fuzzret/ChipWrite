@@ -7,15 +7,18 @@
 #include "consoles.hpp"
 #include "effects.hpp"
 #include "engines.hpp"
+#include "eq.hpp"
 #include <memory>
 
 #include "instruments.hpp"
+#include "pack.hpp"
 #include "soundfont.hpp"
 
 namespace cw {
 
 constexpr int kChannels = 32;
 constexpr int kVoices = 64;
+constexpr int kTraceSize = 4096;  // samples kept per channel for the scopes
 constexpr int kDrumChannel = 9;
 constexpr int kFmVoices = 36;   // melodic voices in FM mode, plus five rhythm
 
@@ -27,11 +30,16 @@ struct Settings {
     DrumSet drums = DrumSet::Standard;
     float detuneCents = 4.0f;   // spread between channels, avoids phase cancelling
     bool envelopes = true;      // false: notes hold at full level, like the bare chip
+    std::shared_ptr<const InstrumentPack> pack;  // the user's own instruments, if any
     bool mono = false;
     float lowpassHz = 0;        // 0 disables the filter
     float masterGain = 0.16f;
     float reverb = 1.0f;        // scales every channel's CC91 send
     float chorus = 1.0f;        // and CC93
+    int transpose = 0;          // semitones, drums stay put
+    std::array<float, kBands> eq{};  // dB per band
+    bool normalize = false;     // bring every song to a similar loudness
+    double tempo = 1.0;         // carried to exports; the player's speed follows it
     EngineParams params{};
     Wave custom{127, 112, 96, 80, 64, 48, 32, 16, 0, -16, -32, -48, -64, -80, -96, -112,
                 127, 112, 96, 80, 64, 48, 32, 16, 0, -16, -32, -48, -64, -80, -96, -112};
@@ -126,6 +134,11 @@ public:
     System system() const { return system_; }
     // One cycle of what the channel is playing now; false if it is silent.
     bool channelWave(int channel, Wave& out) const;
+    // Keeps each channel's own output, for drawing oscilloscopes.
+    void setCapture(bool on);
+    // The latest `count` samples (about -1..1), starting at a rising zero
+    // crossing so a steady tone stands still. False if the channel is silent.
+    bool trace(int channel, int count, std::vector<float>& out) const;
 
 private:
     void noteOn(int channel, int key, int velocity);
@@ -167,6 +180,10 @@ private:
     std::shared_ptr<const SoundFont> font_;
     int stringSize_ = 0;
     Effects effects_{48000};
+    bool capture_ = false;
+    std::vector<float> block_, traces_;  // this render call; a ring per channel
+    size_t tracePos_ = 0;
+    Equalizer equalizer_;
     std::vector<float> reverbSend_, chorusSend_;
     std::array<int, kChannels> channelEngine_{};
     std::vector<float> strings_;  // one delay line per voice, for Engine::Pluck

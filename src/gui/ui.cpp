@@ -6,6 +6,7 @@
 
 #include "app.hpp"
 #include "imgui.h"
+#include "shell.hpp"
 #include "text.hpp"
 
 namespace {
@@ -74,7 +75,12 @@ void shortcuts(App& app) {
     if (io.WantTextInput) return;
     auto& p = app.player;
     auto pressed = [](ImGuiKey key, bool repeat = false) { return ImGui::IsKeyPressed(key, repeat); };
+    if (pressed(ImGuiKey_F11)) app.deferred.push_back([&app] { setFullscreen(app, !app.fullscreen); });
+    if (app.fullscreen && pressed(ImGuiKey_Escape)) app.deferred.push_back([&app] { setFullscreen(app, false); });
     if (io.KeyCtrl) {
+        if (pressed(ImGuiKey_Z, true)) undoNotes(app);
+        if (pressed(ImGuiKey_S) && p.song()) showDialog(app, Pick::SaveSong);
+        if (pressed(ImGuiKey_M)) app.deferred.push_back([&app] { setMini(app, !app.mini); });
         if (pressed(ImGuiKey_O)) showDialog(app, Pick::Open);
         if (pressed(ImGuiKey_E) && p.song() && !app.working) showDialog(app, Pick::Export);
         return;
@@ -137,29 +143,38 @@ void transport(App& app) {
     if (ImGui::Button(">|")) app.deferred.push_back([&app] { skip(app, 1); });
     ImGui::EndDisabled();
     ImGui::SameLine();
-    char speed[24];
-    std::snprintf(speed, sizeof speed, "Speed %gx", p.speed);
-    if (ImGui::Button(speed, ImVec2(px(80), 0))) p.speed = p.speed == 1 ? 2 : p.speed == 2 ? 4 : 1;
+    float tempo = float(p.speed);
+    ImGui::SetNextItemWidth(px(80));
+    if (ImGui::SliderFloat("##tempo", &tempo, 0.25f, 4, "%.2fx", ImGuiSliderFlags_Logarithmic)) p.speed = tempo;
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) p.speed = 1;
+    ImGui::SetItemTooltip("Tempo. Right-click for normal speed.");
     ImGui::SameLine();
     ImGui::Checkbox("Loop", &p.loop);
     ImGui::SameLine();
     ImGui::BeginDisabled(!loaded || app.working);
-    if (ImGui::Button("Export...")) showDialog(app, Pick::Export);
+    if (ImGui::Button("Export...")) ImGui::OpenPopup("exportMenu");
     ImGui::SameLine();
     ImGui::BeginDisabled(!cw::videoSupported());
-    if (ImGui::Button("Video...")) ImGui::OpenPopup("videoSize");
+    if (ImGui::Button("Video...")) app.openVisuals = true;
     ImGui::EndDisabled();
     ImGui::EndDisabled();
-    if (ImGui::BeginPopup("videoSize")) {
-        ImGui::TextDisabled("Falling notes, in the current theme");
-        if (ImGui::Selectable("1280 x 720")) { app.videoSize = 0; showDialog(app, Pick::Video); }
-        if (ImGui::Selectable("1920 x 1080")) { app.videoSize = 1; showDialog(app, Pick::Video); }
+    if (ImGui::BeginPopup("exportMenu")) {
+        if (ImGui::Selectable("The song as one file...")) showDialog(app, Pick::Export);
+        ImGui::SeparatorText("Stems: one file per channel");
+        const auto& formats = cw::exportFormats();
+        for (int i = 0; i < int(formats.size()); ++i)
+            if (ImGui::Selectable(formats[i].name)) {
+                app.convertFormat = i;
+                showDialog(app, Pick::StemFolder);
+            }
         ImGui::EndPopup();
     }
     ImGui::SameLine();
     if (ImGui::Button("Settings")) app.showSettings = !app.showSettings;
     ImGui::SameLine();
     if (ImGui::Button("Help")) app.showHelp = !app.showHelp;
+    ImGui::SameLine();
+    if (ImGui::Button("Mini")) app.deferred.push_back([&app] { setMini(app, true); });
 
     float position = float(p.position());
     const float length = float(std::max(p.duration(), 0.001));
@@ -181,6 +196,17 @@ void transport(App& app) {
     ImGui::Text("Tempo %.1f BPM   TB %d   %s   %s", bpm, p.song() ? p.song()->timeBase : 0,
                 kSystems[int(p.synth.system())],
                 p.synth.sccMode() ? "SCC MODE 1" : cw::engineName(p.synth.settings().engine));
+    ImGui::SameLine();
+    ImGui::Text("   Key");
+    ImGui::SameLine();
+    cw::Settings sound = p.synth.settings();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(px(2), 0));
+    ImGui::SetNextItemWidth(px(80));
+    bool moved = ImGui::SliderInt("##key", &sound.transpose, -12, 12, "%+d");
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { sound.transpose = 0; moved = true; }
+    ImGui::SetItemTooltip("Transpose in semitones. Right-click to reset.");
+    ImGui::PopStyleVar();
+    if (moved) p.synth.setSettings(sound);
     if (p.song() && !p.song()->title.empty()) {
         ImGui::SameLine();
         ImGui::Text("   %s", cw::toUtf8(p.song()->title).c_str());
@@ -330,75 +356,6 @@ void channelTab(App& app) {
     ImGui::EndTable();
 }
 
-// Notes scrolling right to left past a fixed play line.
-void rollTab(App& app) {
-    const cw::Theme t = app.theme();
-    auto& p = app.player;
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const ImVec2 size(std::max(px(100), ImGui::GetContentRegionAvail().x),
-                      std::max(px(100), ImGui::GetContentRegionAvail().y));
-    ImGui::InvisibleButton("roll", size);
-    const float keys = px(34), lane = size.x - keys;
-    const double seconds = app.rollSeconds, now = p.position(), left = now - seconds * 0.25;
-    if (ImGui::IsItemHovered()) {
-        if (const float wheel = ImGui::GetIO().MouseWheel; wheel != 0)
-            app.rollSeconds = std::clamp(app.rollSeconds * std::pow(0.85f, wheel), 2.0f, 30.0f);
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::GetIO().MousePos.x > origin.x + keys)
-            p.seek(left + (ImGui::GetIO().MousePos.x - origin.x - keys) / lane * seconds);
-    }
-    int low = 127, high = 0;
-    for (const auto& n : app.notes)
-        if (n.channel % 16 != cw::kDrumChannel) { low = std::min<int>(low, n.key); high = std::max<int>(high, n.key); }
-    if (low > high) { low = 48; high = 72; }
-    const int span = std::clamp(high - low + 5, 36, 128);
-    low = std::clamp((low + high) / 2 - span / 2, 0, 128 - span);
-    const float row = size.y / span;
-    auto y = [&](int key) { return origin.y + size.y - (key - low + 1) * row; };
-
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
-    std::array<uint32_t, 128> lit{};
-    std::array<bool, 128> sounding{};
-    for (int k = low; k < low + span; ++k) {
-        const int n = k % 12;
-        const bool black = n == 1 || n == 3 || n == 6 || n == 8 || n == 10;
-        draw->AddRectFilled(ImVec2(origin.x + keys, y(k)), ImVec2(origin.x + size.x, y(k) + row),
-                            ink(cw::mix(t.background, t.text, black ? 0.03f : 0.08f)));
-    }
-    for (const auto& n : app.notes) {
-        if (n.start > left + seconds) break;
-        if (n.end < left || n.channel % 16 == cw::kDrumChannel) continue;
-        const float x0 = origin.x + keys + float((n.start - left) / seconds) * lane;
-        const float x1 = origin.x + keys + float((n.end - left) / seconds) * lane;
-        const uint32_t color = cw::channelColor(n.channel, t);
-        const bool on = n.start <= now && n.end > now;
-        draw->AddRectFilled(ImVec2(std::max(x0, origin.x + keys), y(n.key) + 1),
-                            ImVec2(std::max(x1 - 1, x0 + 1), y(n.key) + row),
-                            ink(color, p.synth.muted(n.channel) ? 60 : on ? 255 : 190));
-        if (on && !p.synth.muted(n.channel)) { sounding[n.key] = true; lit[n.key] = color; }
-    }
-    {
-        std::lock_guard<std::mutex> g(app.liveLock);
-        for (int k = 0; k < 128; ++k)
-            if (app.liveHeld[k]) { sounding[k] = true; lit[k] = t.accent; }
-    }
-    const float line = origin.x + keys + lane * 0.25f;
-    draw->AddLine(ImVec2(line, origin.y), ImVec2(line, origin.y + size.y), ink(t.text, 160), px(1));
-    for (int k = low; k < low + span; ++k) {
-        const int n = k % 12;
-        const bool black = n == 1 || n == 3 || n == 6 || n == 8 || n == 10;
-        draw->AddRectFilled(ImVec2(origin.x, y(k) + 1), ImVec2(origin.x + keys - 2, y(k) + row),
-                            ink(sounding[k] ? lit[k] : black ? 0x202020 : 0xF0F0F0));
-        if (n == 0 && row >= px(7)) {
-            char name[8];
-            std::snprintf(name, sizeof name, "C%d", k / 12 - 1);
-            draw->AddText(ImGui::GetFont(), std::min(ImGui::GetFontSize(), row * 1.4f), ImVec2(origin.x + 2, y(k) - 1),
-                          ink(0x404040), name);
-        }
-    }
-    draw->PopClipRect();
-}
-
 void playlistTab(App& app) {
     auto& list = app.playlist;
     if (ImGui::Button("Add files...")) showDialog(app, Pick::AddFiles);
@@ -412,6 +369,18 @@ void playlistTab(App& app) {
     ImGui::SetNextItemWidth(px(100));
     int repeat = int(list.repeat);
     if (ImGui::Combo("##repeat", &repeat, "Play once\0Repeat all\0Repeat one\0")) list.repeat = cw::Repeat(repeat);
+    ImGui::SameLine();
+    double& between = app.config.between;
+    int mode = between < 0 ? 0 : between == 0 ? 1 : 2;
+    ImGui::SetNextItemWidth(px(100));
+    if (ImGui::Combo("##between", &mode, "Pause\0Gapless\0Crossfade\0")) between = mode == 0 ? -1 : mode == 1 ? 0 : 4;
+    ImGui::SetItemTooltip("What happens between one song and the next");
+    if (mode == 2) {
+        int seconds = int(between);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(px(60));
+        if (ImGui::SliderInt("##fade", &seconds, 1, 12, "%d s")) between = seconds;
+    }
 
     const auto& formats = cw::exportFormats();
     app.convertFormat = std::clamp(app.convertFormat, 0, int(formats.size()) - 1);
@@ -450,71 +419,6 @@ void playlistTab(App& app) {
     ImGui::EndChild();
 }
 
-void waveTab(App& app) {
-    auto& synth = app.player.synth;
-    cw::Settings s = synth.settings();
-    bool changed = false;
-    auto preset = [&](const char* name, auto shape) {
-        if (ImGui::Button(name)) {
-            for (int i = 0; i < 32; ++i)
-                s.custom[i] = int8_t(std::lround(std::clamp(double(shape(i / 32.0)), -1.0, 1.0) * 127));
-            changed = true;
-        }
-        ImGui::SameLine();
-    };
-    preset("Sine", [](double x) { return std::sin(x * 6.283185307); });
-    preset("Square", [](double x) { return x < 0.5 ? 1.0 : -1.0; });
-    preset("Pulse", [](double x) { return x < 0.25 ? 1.0 : -0.6; });
-    preset("Triangle", [](double x) { return x < 0.5 ? 4 * x - 1 : 3 - 4 * x; });
-    preset("Saw", [](double x) { return 1 - 2 * x; });
-    preset("Random", [](double) { return std::rand() / double(RAND_MAX) * 2 - 1; });
-    if (ImGui::Button("Smooth")) {
-        const cw::Wave old = s.custom;
-        for (int i = 0; i < 32; ++i)
-            s.custom[i] = int8_t((old[(i + 31) % 32] + 2 * old[i] + old[(i + 1) % 32]) / 4);
-        changed = true;
-    }
-
-    const bool active = s.engine == cw::Engine::Wavetable && s.instruments == cw::InstrumentSet::Custom;
-    if (active) {
-        ImGui::TextDisabled("Playing your wave. Choose another instrument set in Settings to stop.");
-    } else if (ImGui::Button("Play songs with this wave")) {
-        s.engine = cw::Engine::Wavetable;
-        s.instruments = cw::InstrumentSet::Custom;
-        changed = true;
-    }
-
-    const cw::Theme t = app.theme();
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const ImVec2 size(std::max(px(160), ImGui::GetContentRegionAvail().x),
-                      std::max(px(120), ImGui::GetContentRegionAvail().y));
-    ImGui::InvisibleButton("draw", size);
-    const float step = size.x / 32, middle = origin.y + size.y / 2;
-    if (ImGui::IsItemActive()) {  // fill the columns passed since the last frame, too
-        const ImVec2 mouse = ImGui::GetIO().MousePos, delta = ImGui::GetIO().MouseDelta;
-        const float fromX = mouse.x - delta.x, fromY = mouse.y - delta.y;
-        const int moves = 1 + int(std::abs(delta.x) / step * 2);
-        for (int m = 0; m <= moves; ++m) {
-            const float x = fromX + delta.x * m / moves, y = fromY + delta.y * m / moves;
-            const int i = std::clamp(int((x - origin.x) / step), 0, 31);
-            s.custom[i] = int8_t(std::lround(std::clamp((middle - y) / (size.y / 2), -1.0f, 1.0f) * 127));
-        }
-        changed = true;
-    }
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y),
-                        ink(cw::mix(t.background, t.text, 0.06f)));
-    for (int i = 0; i < 32; ++i) {
-        const float top = middle - s.custom[i] / 127.0f * (size.y / 2);
-        const float x = origin.x + i * step;
-        draw->AddRectFilled(ImVec2(x + 1, std::min(top, middle)), ImVec2(x + step - 1, std::max(top, middle)),
-                            ink(t.wave, 90));
-        draw->AddLine(ImVec2(x, top), ImVec2(x + step, top), ink(t.wave), px(2));
-    }
-    draw->AddLine(ImVec2(origin.x, middle), ImVec2(origin.x + size.x, middle), ink(t.text, 60));
-    if (changed) synth.setSettings(s);
-}
-
 void lyricsTab(App& app) {
     std::string text;
     for (const auto& l : app.player.song()->lyrics) {
@@ -532,7 +436,7 @@ void lyricsTab(App& app) {
 
 void sizeDialog(float& sizedFor, float height) {
     const ImGuiCond when = sizedFor == uiScale ? ImGuiCond_FirstUseEver : ImGuiCond_Always;
-    ImGui::SetNextWindowSize(ImVec2(px(460), px(height)), when);
+    ImGui::SetNextWindowSize(ImVec2(px(540), px(height)), when);
     sizedFor = uiScale;
 }
 
@@ -541,7 +445,7 @@ void helpWindow(App& app) {
     sizeDialog(app.helpScale, 420);
     if (ImGui::Begin("Help", &app.showHelp, ImGuiWindowFlags_NoCollapse)) {
         ImGui::TextWrapped(
-            "Drop MIDI files, folders or an .sf2 SoundFont on the window.\n\n"
+            "Drop MIDI files, folders, an .sf2 SoundFont or a .cwpack instrument pack on the window.\n\n"
             "Keyboard\n"
             "  Space            play or pause\n"
             "  Left / Right     back or forward 5 seconds\n"
@@ -553,11 +457,24 @@ void helpWindow(App& app) {
             "  Ctrl+E           export\n"
             "  F1, Esc          help, close dialogs\n\n"
             "Double-click a Mute box to solo that channel. The Engine column gives a channel its own engine.\n\n"
-            "Piano roll: click to seek, mouse wheel to zoom.\n\n"
+            "  Ctrl+M           mini player\n"
+            "  F11              full screen visualizer\n"
+            "  Ctrl+Z, Ctrl+S   undo a note edit, save the song\n"
+            "  Media keys       play, skip and stop, even from another program\n\n"
+            "Piano roll: click to seek, mouse wheel to zoom. Tick Edit notes (or New song) to write:\n"
+            "  drag on the grid to add, drag a note to move it, its right end to stretch it\n"
+            "  right-click or Delete removes, Shift+drag selects, Ctrl+A selects all\n"
+            "  Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste at the play line\n"
+            "  drag in the strip below to set how hard notes are played\n"
+            "  Shift+wheel scrolls up and down\n\n"
             "If audio crackles, choose a larger audio buffer in Settings.");
         ImGui::Separator();
-        ImGui::TextWrapped("ChipWrite 0.3 - an SCC-style MIDI player. Window and audio by SDL, "
+        ImGui::TextWrapped("ChipWrite " CHIPWRITE_VERSION " - an SCC-style MIDI player. Window and audio by SDL, "
                            "interface by Dear ImGui.");
+        ImGui::BeginDisabled(app.checking);
+        if (ImGui::Button("Check for updates")) app.deferred.push_back([&app] { checkForUpdates(app, true); });
+        ImGui::EndDisabled();
+        ImGui::Checkbox("Check when the program starts", &app.config.checkUpdates);
     }
     ImGui::End();
 }
@@ -685,6 +602,24 @@ void inputSettings(App& app) {
         ImGui::EndCombo();
     }
     ImGui::TextWrapped("The keyboard plays over the song, using the sound engine and instrument set you chose.");
+    ImGui::Separator();
+    bool recording, pending;
+    {
+        std::lock_guard<std::mutex> g(app.liveLock);
+        recording = app.recording;
+        pending = !app.recording && !app.take.empty();
+    }
+    if (recording) {
+        if (ImGui::Button("Stop recording")) app.deferred.push_back([&app] { stopRecording(app); });
+    } else {
+        ImGui::BeginDisabled(open.empty());
+        if (ImGui::Button("Record")) app.deferred.push_back([&app] { startRecording(app); });
+        ImGui::EndDisabled();
+    }
+    if (pending) {
+        ImGui::SameLine();
+        if (ImGui::Button("Save last take...")) showDialog(app, Pick::SaveTake);
+    }
 }
 
 void audioSettings(App& app, cw::Settings& s, bool& changed) {
@@ -718,6 +653,146 @@ void audioSettings(App& app, cw::Settings& s, bool& changed) {
     }
 }
 
+void mixSettings(cw::Settings& s, bool& changed) {
+    changed |= ImGui::SliderInt("Transpose", &s.transpose, -12, 12, "%+d semitones");
+    changed |= ImGui::Checkbox("Level out loudness between songs", &s.normalize);
+    ImGui::SeparatorText("Equalizer (dB)");
+    static const char* const kNames[] = {"80", "250", "1k", "4k", "12k"};
+    for (int i = 0; i < cw::kBands; ++i) {
+        ImGui::PushID(i);
+        if (i) ImGui::SameLine();
+        ImGui::BeginGroup();
+        changed |= ImGui::VSliderFloat("##band", ImVec2(px(44), px(120)), &s.eq[i], -12, 12, "%+.0f");
+        ImGui::TextUnformatted(kNames[i]);
+        ImGui::EndGroup();
+        ImGui::PopID();
+    }
+    if (ImGui::Button("Flat")) { s.eq = {}; changed = true; }
+}
+
+void presetSettings(App& app) {
+    const std::string folder = presetFolder(app);
+    ImGui::TextWrapped("A preset keeps the sound: engine, instruments, effects, equalizer, key, tempo and "
+                       "the engine of each channel.");
+    ImGui::SetNextItemWidth(px(220));
+    ImGui::InputTextWithHint("##name", "Preset name", app.presetText, sizeof app.presetText);
+    ImGui::SameLine();
+    const std::string name = cw::presetName(app.presetText);
+    ImGui::BeginDisabled(name.empty());
+    if (ImGui::Button("Save current sound"))
+        app.say(cw::savePreset(folder, name, currentSound(app)) ? "Saved preset " + name : "Could not save the preset");
+    ImGui::EndDisabled();
+
+    auto& links = app.config.songPresets;
+    const std::string suffix = "|" + app.songPath;
+    std::string linked;
+    for (const auto& entry : links)
+        if (entry.size() > suffix.size() && entry.compare(entry.size() - suffix.size(), suffix.size(), suffix) == 0)
+            linked = entry.substr(0, entry.size() - suffix.size());
+    auto unlink = [&] {
+        links.erase(std::remove_if(links.begin(), links.end(), [&](const std::string& e) {
+            return e.find('|') != std::string::npos && e.substr(e.find('|')) == suffix;
+        }), links.end());
+    };
+    ImGui::Separator();
+    const auto names = cw::listPresets(folder);
+    if (names.empty()) ImGui::TextDisabled("No presets yet.");
+    for (const auto& preset : names) {
+        ImGui::PushID(preset.c_str());
+        if (ImGui::Button("Load")) {
+            cw::SoundPreset sound;
+            if (cw::loadPreset(folder, preset, sound)) applySound(app, sound);
+        }
+        ImGui::SameLine();
+        bool forSong = linked == preset;
+        ImGui::BeginDisabled(app.songPath.empty());
+        if (ImGui::Checkbox("This song", &forSong)) {
+            unlink();
+            if (forSong) links.push_back(preset + suffix);
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Delete")) cw::deletePreset(folder, preset);
+        ImGui::SameLine();
+        ImGui::TextUnformatted(preset.c_str());
+        ImGui::PopID();
+    }
+}
+
+void systemSettings(App& app) {
+    ImGui::Checkbox("Media keys work from other programs", &app.config.mediaKeys);
+    ImGui::Checkbox("Check for updates at startup", &app.config.checkUpdates);
+#ifdef _WIN32
+    ImGui::SeparatorText("MIDI files");
+    if (!shell::fileTypesRegistered()) {
+        if (ImGui::Button("Add ChipWrite to \"Open with\""))
+            app.say(shell::registerFileTypes() ? "Added to \"Open with\" for MIDI files" : "Could not add it");
+    } else {
+        if (ImGui::Button("Remove from \"Open with\"")) {
+            shell::unregisterFileTypes();
+            app.say("Removed from \"Open with\"");
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Choose default apps...")) shell::openDefaultApps();
+    }
+    ImGui::TextWrapped("Windows lets only you pick the default app. After adding, right-click a MIDI file, "
+                       "choose Open with, then Always. Add again if you move the program.");
+#endif
+}
+
+// Asks before edited notes are thrown away.
+void discardDialog(App& app) {
+    if (!app.afterDiscard) return;
+    if (!ImGui::IsPopupOpen("Unsaved notes")) ImGui::OpenPopup("Unsaved notes");
+    if (!ImGui::BeginPopupModal("Unsaved notes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::TextUnformatted("The notes you edited have not been saved.");
+    if (ImGui::Button("Save as...")) {
+        showDialog(app, Pick::SaveSong);
+        app.afterDiscard = nullptr;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Discard")) {
+        app.dirty = false;
+        app.deferred.push_back(std::move(app.afterDiscard));
+        app.afterDiscard = nullptr;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) {
+        app.afterDiscard = nullptr;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+void miniPlayer(App& app) {
+    auto& p = app.player;
+    const std::string title = app.songPath.empty() ? "No song" : baseName(app.songPath);
+    ImGui::TextUnformatted(title.c_str());
+    if (ImGui::Button("|<")) app.deferred.push_back([&app] { skip(app, -1); });
+    ImGui::SameLine();
+    if (ImGui::Button(p.playing() ? "Pause" : "Play", ImVec2(px(60), 0))) {
+        if (p.playing()) p.pause();
+        else if (p.song()) p.play();
+        else app.deferred.push_back([&app] { skip(app, 1); });
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(">|")) app.deferred.push_back([&app] { skip(app, 1); });
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(px(110));
+    ImGui::SliderFloat("##volume", &app.config.volume, 0, 1, "vol %.2f");
+    ImGui::SameLine();
+    ImGui::Text("%s / %s", clockText(p.position()).c_str(), clockText(p.duration()).c_str());
+    ImGui::SameLine();
+    if (ImGui::Button("Full")) app.deferred.push_back([&app] { setMini(app, false); });
+    float position = float(p.position());
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::SliderFloat("##position", &position, 0, float(std::max(p.duration(), 0.001)), "",
+                           ImGuiSliderFlags_AlwaysClamp))
+        p.seek(position);
+}
+
 void settingsWindow(App& app) {
     if (!app.showSettings) return;
     sizeDialog(app.settingsScale, 440);
@@ -725,11 +800,18 @@ void settingsWindow(App& app) {
         cw::Settings s = app.player.synth.settings();
         bool changed = false;
         if (ImGui::BeginTabBar("settings")) {
-            if (ImGui::BeginTabItem("Sound")) { soundSettings(app, s, changed); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Engine controls")) { engineSettings(s, changed); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Look")) { displaySettings(app); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Keyboard")) { inputSettings(app); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Audio")) { audioSettings(app, s, changed); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Sound", nullptr, app.startSettingsTab == 0 ? ImGuiTabItemFlags_SetSelected : 0)) { soundSettings(app, s, changed); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Engine controls", nullptr, app.startSettingsTab == 1 ? ImGuiTabItemFlags_SetSelected : 0)) { engineSettings(s, changed); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Mix", nullptr, app.startSettingsTab == 5 ? ImGuiTabItemFlags_SetSelected : 0)) { mixSettings(s, changed); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Presets", nullptr, app.startSettingsTab == 6 ? ImGuiTabItemFlags_SetSelected : 0)) {  // only one tab draws, so no slider changes are pending
+                presetSettings(app);
+                s = app.player.synth.settings();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("System", nullptr, app.startSettingsTab == 7 ? ImGuiTabItemFlags_SetSelected : 0)) { systemSettings(app); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Look", nullptr, app.startSettingsTab == 2 ? ImGuiTabItemFlags_SetSelected : 0)) { displaySettings(app); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Keyboard", nullptr, app.startSettingsTab == 3 ? ImGuiTabItemFlags_SetSelected : 0)) { inputSettings(app); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Audio", nullptr, app.startSettingsTab == 4 ? ImGuiTabItemFlags_SetSelected : 0)) { audioSettings(app, s, changed); ImGui::EndTabItem(); }
             ImGui::EndTabBar();
         }
         if (changed) app.player.synth.setSettings(s);
@@ -744,8 +826,10 @@ void applyScale(App& app) {
     int width = 0, height = 0;
     SDL_GetWindowSize(app.window, &width, &height);
     if (width <= 0 || height <= 0) return;
+    if (app.mini && !app.restyle) return;  // the small window keeps the size of its text
     float scale = std::min(float(width) / kBaseWidth, float(height) / kBaseHeight);
     scale = std::clamp(std::round(scale * 20) / 20, 0.75f, 6.0f);  // steps avoid constant font rebuilds
+    if (app.mini) scale = uiScale;
     if (scale == uiScale && !app.restyle) return;
     uiScale = scale;
     app.restyle = false;
@@ -765,13 +849,27 @@ void drawFrame(App& app) {
     ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                       ImGuiWindowFlags_NoBringToFrontOnFocus);
     shortcuts(app);
+    if (app.mini) {
+        miniPlayer(app);
+        ImGui::End();
+        discardDialog(app);
+        return;
+    }
+    if (app.fullscreen) {
+        fullscreenView(app);
+        ImGui::End();
+        discardDialog(app);
+        return;
+    }
     transport(app);
     drawScope(app);
     const float footer = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
     if (ImGui::BeginTabBar("views")) {
         int index = 0;
         auto tab = [&](const char* name, auto&& body) {
-            const ImGuiTabItemFlags flags = app.startTab == index++ ? ImGuiTabItemFlags_SetSelected : 0;
+            const bool wanted = app.openVisuals && std::string(name) == "Visuals";
+            if (wanted) app.openVisuals = false;
+            const ImGuiTabItemFlags flags = app.startTab == index++ || wanted ? ImGuiTabItemFlags_SetSelected : 0;
             if (!ImGui::BeginTabItem(name, nullptr, flags)) return;
             ImGui::BeginChild("body", ImVec2(0, -footer));
             body(app);
@@ -781,16 +879,25 @@ void drawFrame(App& app) {
         tab("Channels", channelTab);
         tab("Piano roll", rollTab);
         tab("Playlist", playlistTab);
+        tab("Library", libraryTab);
         tab("Wave editor", waveTab);
+        tab("Instruments", designerTab);
+        tab("Visuals", visualsTab);
         if (app.player.song() && !app.player.song()->lyrics.empty()) tab("Lyrics", lyricsTab);
         ImGui::EndTabBar();
     }
     ImGui::Separator();
     {
         std::lock_guard<std::mutex> s(app.statusLock);
+        if (!app.update.version.empty()) {
+            if (ImGui::SmallButton(("Get version " + app.update.version).c_str()))
+                SDL_OpenURL(app.update.page.c_str());
+            ImGui::SameLine();
+        }
         ImGui::TextUnformatted(app.status.c_str());
     }
     ImGui::End();
     settingsWindow(app);
     helpWindow(app);
+    discardDialog(app);
 }

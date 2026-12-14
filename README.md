@@ -1,5 +1,7 @@
 # ChipWrite
 
+<img src="assets/chipwrite.png" width="96" alt="ChipWrite icon">
+
 An SCC-style MIDI player written from scratch. The code, waveforms, instruments,
 drums and interface are original; nothing is taken from GXSCC.
 
@@ -20,6 +22,25 @@ The first configure downloads SDL3, Dear ImGui and the Xiph codec libraries (ogg
 vorbis, FLAC). `-DCHIPWRITE_GUI=OFF` builds only the engine, tests and
 command-line renderer; add `-DCHIPWRITE_CODECS=OFF` to build with no downloads
 (no OGG or FLAC).
+
+For 32-bit Windows, run the same CMake commands from an x86 developer prompt with
+a separate build folder (`-B build-x86`).
+
+### Windows XP
+
+    .\build-xp.cmd C:\path\to\mingw32
+
+This needs a 32-bit MinGW-w64 that uses msvcrt (built with GCC 13.2,
+`i686-posix-dwarf`). The XP build has no MP3, AAC or video export, and its update
+check is expected to fail for lack of TLS 1.2. It has not been run on Windows XP
+itself.
+
+## Releasing
+
+Set the version in `CMakeLists.txt`, edit `docs/release-notes.md`, then push a tag
+with the same number (`git tag v0.6.0 && git push origin v0.6.0`). GitHub Actions
+builds the zips and the installer and publishes the release. `scripts/package.ps1`
+makes the same zips locally.
 
 ## Programs
 
@@ -53,6 +74,18 @@ command-line renderer; add `-DCHIPWRITE_CODECS=OFF` to build with no downloads
 - Piano roll, 32-step waveform editor, live MIDI keyboard input (Windows)
 - Falling-notes MP4 video export at 720p or 1080p (Windows)
 - Eight colour themes and a custom one
+- Song editor in the piano roll: start a new song or change one; copy and paste, velocity,
+  instruments, tempo, loop sections, undo and Save as MIDI
+- Recording from a MIDI keyboard
+- Music library with search, favourites and play counts; gapless playback or crossfade
+- Visualizer: falling notes, a scope per channel or a spectrum, full screen (F11), and video
+  export with a title, a background picture and phone-shaped sizes
+- Instrument designer: draw the waveform, set envelope, vibrato and arpeggio, share packs
+  as `.cwpack` files
+- Stem export, one file per channel
+- Equalizer, loudness levelling, transpose, tempo slider and saved sound presets
+- Mini player, media keys, "Open with" for MIDI files and a single window
+- Update check against the GitHub releases, at startup (can be turned off in Help)
 - Keyboard: Space, arrows, N/P, S, L, Ctrl+O, Ctrl+E, F1
 - FM mode: two operators, 16 parts, 36 melodic and 5 rhythm voices
 - Analog (subtractive), phase distortion, plucked string and additive organ engines

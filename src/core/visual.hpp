@@ -23,13 +23,44 @@ struct Note {
     float start, end;  // seconds
     uint8_t channel;   // 0..31
     uint8_t key, velocity;
+    bool selected = false;  // in the editor; not saved
 };
 
 // Sorted by start time.
 std::vector<Note> songNotes(const Song& song);
 
-// Draws falling notes over a keyboard into 0x00RRGGBB pixels, top row first.
-void drawVideoFrame(std::vector<uint32_t>& pixels, int width, int height, const std::vector<Note>& notes,
-                    double time, double duration, const Theme& theme);
+enum class Visual { Notes, Scopes, Spectrum };
+constexpr int kTraceShown = 900;  // samples across one oscilloscope
+
+struct Image {
+    int width = 0, height = 0;
+    std::vector<uint32_t> pixels;  // 0xAARRGGBB, top row first
+};
+
+struct Trace {
+    int channel = 0;
+    std::vector<float> samples;  // about -1..1; empty while silent
+};
+
+// Everything one picture is drawn from.
+struct Scene {
+    Visual style = Visual::Notes;
+    const std::vector<Note>* notes = nullptr;
+    double time = 0, duration = 0;
+    std::vector<Trace> traces;          // Scopes: one per channel used by the song
+    std::vector<float> sound;           // Spectrum: the latest mono samples
+    int sampleRate = 48000;
+    const Image* background = nullptr;  // from fitBackground, same size as the picture
+    const Image* title = nullptr;       // alpha is the shape of the text
+};
+
+// The channels that have notes, lowest first.
+std::vector<int> usedChannels(const std::vector<Note>& notes);
+// Scales a picture to cover the frame, dimmed so the drawing stays readable.
+Image fitBackground(const Image& source, int width, int height, const Theme& theme);
+// Draws into 0x00RRGGBB pixels, top row first. `bars` carries the spectrum's
+// fall-off from one frame to the next.
+void drawScene(std::vector<uint32_t>& pixels, int width, int height, const Scene& scene, const Theme& theme,
+               std::vector<float>& bars);
 
 }  // namespace cw

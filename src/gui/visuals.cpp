@@ -1,0 +1,169 @@
+// The visualizer: on screen, full screen, and the choices for video export.
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "app.hpp"
+#include "imgui.h"
+#include "shell.hpp"
+
+namespace {
+
+const char* const kStyles[] = {"Falling notes", "Channel scopes", "Spectrum"};
+const char* const kSizes[] = {"1280 x 720", "1920 x 1080", "720 x 1280 (phone)", "1080 x 1920 (phone)"};
+
+// The title in pixels for a picture of this size; redrawn only when needed.
+const cw::Image& titleFor(App& app, int width, int height) {
+    const std::string key = app.config.videoTitle + "|" + std::to_string(width) + "x" + std::to_string(height);
+    if (key != app.titleKey) {
+        app.titleKey = key;
+        app.title = {};
+        cw::Image made;
+        if (!app.config.videoTitle.empty() &&
+            shell::renderText(app.config.videoTitle, width * 9 / 10, std::min(width, height) / 16, made.pixels,
+                              made.width, made.height))
+            app.title = std::move(made);
+    }
+    return app.title;
+}
+
+// Gathers what the picture needs while the lock is held, and draws it after.
+void showPicture(App& app, ImVec2 size, int width, int height) {
+    if (width < 16 || height < 16) return;
+    if (!app.picture || width != app.pictureWidth || height != app.pictureHeight) {
+        if (app.picture) SDL_DestroyTexture(app.picture);
+        app.picture = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                        width, height);
+        app.pictureWidth = width;
+        app.pictureHeight = height;
+        app.fitted = {};
+    }
+    if (!app.picture) return;
+
+    auto& p = app.player;
+    const cw::Theme theme = app.theme();
+    cw::Scene scene;
+    scene.style = cw::Visual(app.config.visual);
+    scene.time = p.position();
+    scene.duration = p.duration();
+    scene.sampleRate = p.synth.sampleRate();
+    p.synth.setCapture(scene.style == cw::Visual::Scopes);
+    if (scene.style == cw::Visual::Scopes)
+        for (int channel : cw::usedChannels(app.notes)) {
+            cw::Trace trace;
+            trace.channel = channel;
+            if (!p.playing() || !p.synth.trace(channel, cw::kTraceShown, trace.samples)) trace.samples.clear();
+            scene.traces.push_back(std::move(trace));
+        }
+    if (scene.style == cw::Visual::Spectrum) {
+        scene.sound.resize(kScope);
+        for (int i = 0; i < kScope; ++i) scene.sound[i] = app.scope[(app.scopePos + i) % kScope];
+    }
+    app.deferred.push_back([&app, scene = std::move(scene), theme, width, height]() mutable {
+        if (app.background.width && (app.fitted.width != width || app.fitted.height != height ||
+                                     app.fittedColor != theme.background)) {
+            app.fitted = cw::fitBackground(app.background, width, height, theme);
+            app.fittedColor = theme.background;
+        }
+        scene.notes = &app.notes;
+        if (app.background.width) scene.background = &app.fitted;
+        const cw::Image& title = titleFor(app, width, height);
+        if (title.width) scene.title = &title;
+        cw::drawScene(app.pixels, width, height, scene, theme, app.bars);
+        SDL_UpdateTexture(app.picture, nullptr, app.pixels.data(), width * 4);
+    });
+    ImGui::Image(ImTextureRef(app.picture), size);
+}
+
+}  // namespace
+
+void videoSizeOf(int choice, int& width, int& height) {
+    static const int kWidths[] = {1280, 1920, 720, 1080}, kHeights[] = {720, 1080, 1280, 1920};
+    width = kWidths[std::clamp(choice, 0, 3)];
+    height = kHeights[std::clamp(choice, 0, 3)];
+}
+
+cw::VideoLook videoLook(App& app, int width, int height) {
+    cw::VideoLook look;
+    look.style = cw::Visual(app.config.visual);
+    look.background = app.background;
+    look.title = titleFor(app, width, height);
+    return look;
+}
+
+void loadBackground(App& app, const std::string& path) {
+    const bool png = path.size() > 4 && SDL_strcasecmp(path.c_str() + path.size() - 4, ".png") == 0;
+    SDL_Surface* loaded = png ? SDL_LoadPNG(path.c_str()) : SDL_LoadBMP(path.c_str());
+    SDL_Surface* argb = loaded ? SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_ARGB8888) : nullptr;
+    SDL_DestroySurface(loaded);
+    if (!argb || argb->w > 16384 || argb->h > 16384) {
+        SDL_DestroySurface(argb);
+        app.say("Could not read that picture (PNG or BMP)");
+        return;
+    }
+    app.background = {argb->w, argb->h, {}};
+    app.background.pixels.resize(size_t(argb->w) * argb->h);
+    for (int y = 0; y < argb->h; ++y)
+        std::memcpy(app.background.pixels.data() + size_t(y) * argb->w,
+                    static_cast<const uint8_t*>(argb->pixels) + size_t(y) * argb->pitch, size_t(argb->w) * 4);
+    SDL_DestroySurface(argb);
+    app.config.videoBackground = path;
+    app.fitted = {};
+}
+
+void setFullscreen(App& app, bool on) {
+    if (app.mini || on == app.fullscreen) return;
+    app.fullscreen = on;
+    SDL_SetWindowFullscreen(app.window, on);
+}
+
+void fullscreenView(App& app) {
+    const ImVec2 size = ImGui::GetContentRegionAvail();
+    // Drawn at no more than 1280 wide, then stretched: it is all flat shapes.
+    const float scale = std::min(1.0f, 1280 / std::max(1.0f, std::max(size.x, size.y)));
+    showPicture(app, size, int(size.x * scale), int(size.y * scale));
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+        app.deferred.push_back([&app] { setFullscreen(app, false); });
+}
+
+void visualsTab(App& app) {
+    ImGui::SetNextItemWidth(px(150));
+    ImGui::Combo("##style", &app.config.visual, kStyles, 3);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(px(180));
+    ImGui::Combo("##size", &app.config.videoSize, kSizes, 4);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!app.player.song() || !cw::videoSupported());
+    if (ImGui::Button("Save video...")) showDialog(app, Pick::Video);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Full screen")) app.deferred.push_back([&app] { setFullscreen(app, true); });
+
+    char title[121];
+    std::snprintf(title, sizeof title, "%s", app.config.videoTitle.c_str());
+    ImGui::SetNextItemWidth(px(280));
+    if (ImGui::InputTextWithHint("##title", "Title shown in the video", title, sizeof title))
+        app.config.videoTitle = title;
+    ImGui::SameLine();
+    if (ImGui::Button("Background...")) showDialog(app, Pick::Background);
+    if (app.background.width) {
+        ImGui::SameLine();
+        if (ImGui::Button("Remove")) {
+            app.background = {};
+            app.fitted = {};
+            app.config.videoBackground.clear();
+        }
+    }
+
+    // As large as fits, in the shape the video will have.
+    int width, height;
+    videoSizeOf(app.config.videoSize, width, height);
+    const ImVec2 room = ImGui::GetContentRegionAvail();
+    const float fit = std::min(room.x / width, room.y / height);
+    const ImVec2 size(width * fit, height * fit);
+    const float draw = std::min(fit, 1280.0f / std::max(width, height));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (room.x - size.x) / 2);
+    showPicture(app, size, int(width * draw), int(height * draw));
+}

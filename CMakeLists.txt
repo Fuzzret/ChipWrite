@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ChipWrite VERSION 0.3 LANGUAGES C CXX)
+project(ChipWrite VERSION 0.6.0 LANGUAGES C CXX)
 
 # Link the C++ runtime statically, so the programs run without a redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -7,10 +7,18 @@ set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)  # the downloaded libraries too
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(CHIPWRITE_CODECS "OGG and FLAC export (downloads the Xiph libraries)" ON)
+option(CHIPWRITE_XP "Leave out what Windows XP lacks: MP3, AAC and video export" OFF)
 option(CHIPWRITE_GUI "Build the graphical player (downloads SDL3 and Dear ImGui)" ON)
 
+if(MINGW)  # nothing to install beside the programs
+  add_link_options(-static)
+  if(CHIPWRITE_XP)
+    add_link_options(-Wl,--major-os-version,5,--minor-os-version,1,--major-subsystem-version,5,--minor-subsystem-version,1)
+  endif()
+endif()
+
 add_library(chipcore STATIC
-  src/core/config.cpp src/core/consoles.cpp src/core/encode.cpp src/core/effects.cpp src/core/engines.cpp src/core/midiin.cpp src/core/playlist.cpp src/core/visual.cpp src/core/instruments.cpp src/core/midi.cpp src/core/player.cpp
+  src/core/config.cpp src/core/consoles.cpp src/core/encode.cpp src/core/effects.cpp src/core/engines.cpp src/core/eq.cpp src/core/pack.cpp src/core/library.cpp src/core/midiwrite.cpp src/core/presets.cpp src/core/midiin.cpp src/core/playlist.cpp src/core/update.cpp src/core/visual.cpp src/core/instruments.cpp src/core/midi.cpp src/core/player.cpp
   src/core/soundfont.cpp src/core/synth.cpp src/core/text.cpp)
 if(NOT WIN32)
   find_package(Iconv REQUIRED)
@@ -23,8 +31,14 @@ else()
   target_compile_options(chipcore PRIVATE -Wall -Wextra)
 endif()
 
-if(WIN32)  # MP3 and AAC come from Media Foundation
-  target_link_libraries(chipcore PUBLIC mfplat mfreadwrite mfuuid ole32 winmm)
+target_compile_definitions(chipcore PUBLIC CHIPWRITE_VERSION="${PROJECT_VERSION}")
+if(WIN32)
+  target_link_libraries(chipcore PUBLIC ole32 winmm winhttp)
+  if(CHIPWRITE_XP)
+    target_compile_definitions(chipcore PRIVATE CW_NO_MF)
+  else()  # MP3, AAC and video come from Media Foundation
+    target_link_libraries(chipcore PUBLIC mfplat mfreadwrite mfuuid)
+  endif()
 endif()
 
 if(CHIPWRITE_CODECS)  # OGG and FLAC
@@ -54,6 +68,9 @@ endif()
 
 add_executable(chipwrite-render src/cli/main.cpp)
 target_link_libraries(chipwrite-render PRIVATE chipcore)
+if(MINGW)
+  target_link_options(chipwrite-render PRIVATE -municode)  # it uses wmain
+endif()
 
 enable_testing()
 add_executable(core_tests tests/test_core.cpp)
@@ -76,12 +93,29 @@ if(CHIPWRITE_GUI)
   add_executable(chipwrite WIN32
     src/gui/main.cpp
     src/gui/ui.cpp
+    src/gui/editor.cpp
+    src/gui/designer.cpp
+    src/gui/visuals.cpp
+    src/gui/librarytab.cpp
+    src/gui/shell.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
+  if(WIN32)
+    enable_language(RC)
+    target_sources(chipwrite PRIVATE src/gui/chipwrite.rc)  # the icon
+  endif()
   target_include_directories(chipwrite PRIVATE ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
   target_link_libraries(chipwrite PRIVATE chipcore SDL3::SDL3-static)
+endif()
+
+if(MINGW AND CHIPWRITE_XP AND CMAKE_SIZEOF_VOID_P EQUAL 4)  # see xpcompat.c
+  foreach(program chipwrite-render core_tests chipwrite)
+    if(TARGET ${program})
+      target_sources(${program} PRIVATE src/core/xpcompat.c)
+    endif()
+  endforeach()
 endif()

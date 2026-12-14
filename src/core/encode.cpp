@@ -15,11 +15,17 @@
 #include <vorbis/vorbisenc.h>
 #endif
 
+#if defined(_WIN32) && !defined(CW_NO_MF)
+#define CW_MF
+#endif
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
+#ifdef CW_MF
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -149,7 +155,11 @@ public:
     FlacWriter(const std::string& path, int rate) : encoder_(FLAC__stream_encoder_new()) {
 #ifdef _WIN32
         std::FILE* file = nullptr;
+#ifdef _MSC_VER
         if (_wfopen_s(&file, toPath(path).c_str(), L"w+b")) file = nullptr;
+#else
+        file = _wfopen(toPath(path).c_str(), L"w+b");  // XP's C library has no _wfopen_s
+#endif
 #else
         std::FILE* file = std::fopen(path.c_str(), "w+b");
 #endif
@@ -192,7 +202,7 @@ private:
 };
 #endif
 
-#ifdef _WIN32
+#ifdef CW_MF
 void check(HRESULT result, const char* what) {
     if (SUCCEEDED(result)) return;
     char text[96];
@@ -351,7 +361,7 @@ private:
 }  // namespace
 
 bool videoSupported() {
-#ifdef _WIN32
+#ifdef CW_MF
     return true;
 #else
     return false;
@@ -359,18 +369,18 @@ bool videoSupported() {
 }
 
 std::unique_ptr<VideoWriter> openVideo(const std::string& utf8Path, int width, int height, int fps, int audioRate) {
-#ifdef _WIN32
+#ifdef CW_MF
     return std::make_unique<MfVideoWriter>(utf8Path, width, height, fps, audioRate);
 #else
     (void)utf8Path; (void)width; (void)height; (void)fps; (void)audioRate;
-    throw std::runtime_error("Video export is only available on Windows");
+    throw std::runtime_error("This build cannot export video");
 #endif
 }
 
 const std::vector<AudioFormat>& exportFormats() {
     static const std::vector<AudioFormat> formats = {
         {"wav", "WAVE audio"},
-#ifdef _WIN32
+#ifdef CW_MF
         {"mp3", "MP3 audio"},
         {"m4a", "AAC audio (MP4)"},
         {"aac", "AAC audio (raw)"},
@@ -406,7 +416,7 @@ std::unique_ptr<AudioWriter> openWriter(const AudioFormat& format, const std::st
     if (e == "ogg") return std::make_unique<OggWriter>(utf8Path, rate);
     if (e == "flac") return std::make_unique<FlacWriter>(utf8Path, rate);
 #endif
-#ifdef _WIN32
+#ifdef CW_MF
     if (e == "mp3" || e == "m4a" || e == "aac") return std::make_unique<MfWriter>(utf8Path, rate, e == "mp3");
 #endif
     throw std::runtime_error("This build cannot write ." + e + " files");

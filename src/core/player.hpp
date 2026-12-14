@@ -16,6 +16,7 @@ public:
     explicit Player(int sampleRate = 48000) : synth(sampleRate) {}
 
     void load(std::shared_ptr<const Song> song);
+    void replace(std::shared_ptr<const Song> song);  // edited song: keeps position and state
     void play();
     void pause() { playing_ = false; }
     void stop();
@@ -31,6 +32,7 @@ public:
 
     double speed = 1.0;
     bool loop = false;
+    double loopFrom = 0, loopTo = 0;  // repeats this section while loopTo > loopFrom
     Synth synth;
 
 private:
@@ -48,8 +50,42 @@ private:
 bool exportAudio(std::shared_ptr<const Song> song, const Synth& source, const std::string& utf8Path,
                const std::function<bool(double)>& progress = {});
 
+// Gain that brings the song to a common loudness without clipping. 1 for silence.
+float loudnessGain(std::shared_ptr<const Song> song, const Synth& source,
+                   const std::function<bool(double)>& progress = {});
+
+// One file per channel that plays notes, named "<stem> - chNN <instrument>".
+// Returns how many were written; muted channels are left out.
+int exportStems(std::shared_ptr<const Song> song, const Synth& source, const std::string& folder,
+                const std::string& stem, const std::string& extension,
+                const std::function<bool(double)>& progress = {});
+
+// Lets one song run on under the start of the next.
+class Crossfader {
+public:
+    // Call before loading the next song into `current`. With 0 seconds nothing
+    // is faded: the old song just finishes its last notes (gapless).
+    void begin(const Player& current, double seconds);
+    void stop() { old_.reset(); }
+    bool active() const { return old_ != nullptr; }
+    // `stereo` holds the new song: fades it in and adds the old one.
+    void mix(float* stereo, int frames);
+
+private:
+    std::unique_ptr<Player> old_;
+    double length_ = 0, done_ = 0;  // seconds
+    std::vector<float> buffer_;
+};
+
+struct VideoLook {
+    Visual style = Visual::Notes;
+    Image background;  // empty for the theme's colour
+    Image title;       // alpha is the text; empty for none
+};
+
 // The same render with a falling-notes picture, as an MP4 at 30 frames a second.
 bool exportVideo(std::shared_ptr<const Song> song, const Synth& source, const Theme& theme, const std::string& utf8Path,
-                 int width, int height, const std::function<bool(double)>& progress = {});
+                 int width, int height, const std::function<bool(double)>& progress = {},
+                 const VideoLook& look = {});
 
 }  // namespace cw

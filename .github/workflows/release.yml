@@ -1,0 +1,80 @@
+# Builds the Windows downloads. Pushing a tag like v0.5.0 also publishes them as
+# a release; "Run workflow" on the Actions page only builds, for trying it out.
+name: Build and release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    env:
+      MINGW_URL: https://github.com/niXman/mingw-builds-binaries/releases/download/13.2.0-rt_v11-rev1/i686-13.2.0-release-posix-dwarf-msvcrt-rt_v11-rev1.7z
+      MINGW_SHA256: 90674ea38155173c9952e69efe59809be6379f0f610cac5a6ad207161bd10025
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content CMakeLists.txt -Raw), 'project\(ChipWrite VERSION ([0-9.]+)').Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME, but CMakeLists.txt says $version" }
+
+      - name: Build 64-bit and 32-bit
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
+          for %%a in (x64 x64_x86) do (
+            cmd /c ""%VS%\VC\Auxiliary\Build\vcvarsall.bat" %%a && cmake -S . -B build-%%a -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-%%a && ctest --test-dir build-%%a --output-on-failure" || exit /b 1
+          )
+
+      - name: Fetch the XP compiler
+        shell: pwsh
+        run: |
+          Invoke-WebRequest $env:MINGW_URL -OutFile "$env:RUNNER_TEMP\mingw.7z"
+          $hash = (Get-FileHash "$env:RUNNER_TEMP\mingw.7z" -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:MINGW_SHA256) { throw "Unexpected compiler checksum: $hash" }
+          7z x "$env:RUNNER_TEMP\mingw.7z" "-o$env:RUNNER_TEMP" | Out-Null
+
+      - name: Build for Windows XP
+        shell: cmd
+        run: call build-xp.cmd "%RUNNER_TEMP%\mingw32"
+
+      - name: Package
+        shell: pwsh
+        run: |
+          scripts\package.ps1 -Build build-x64 -Arch x64
+          scripts\package.ps1 -Build build-x64_x86 -Arch x86
+          scripts\package.ps1 -Build build-xp -Arch winxp -MinGW "$env:RUNNER_TEMP\mingw32"
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $source = Get-Item dist\*-windows-x64 | Where-Object PSIsContainer
+          $version = $source.Name -replace '^ChipWrite-([0-9.]+)-.*$', '$1'
+          & $iscc "/DVersion=$version" "/DSource=$($source.FullName)" installer\chipwrite.iss
+          if ($LASTEXITCODE) { throw "Installer build failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads
+          path: |
+            dist/*.zip
+            dist/*.exe
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem dist\*.zip, dist\*.exe | ForEach-Object FullName
+          gh release create $env:GITHUB_REF_NAME @files --title "ChipWrite $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file docs\release-notes.md

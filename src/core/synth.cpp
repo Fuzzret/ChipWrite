@@ -22,6 +22,33 @@ void Synth::resetChannels() {
     }
 }
 
+void Synth::setCapture(bool on) {
+    if (on == capture_) return;
+    capture_ = on;
+    traces_.assign(on ? size_t(kChannels) * kTraceSize : 0, 0.0f);
+    tracePos_ = 0;
+}
+
+bool Synth::trace(int channel, int count, std::vector<float>& out) const {
+    out.clear();
+    if (!capture_ || count <= 0 || count > kTraceSize / 2) return false;
+    const float* ring = traces_.data() + size_t(channel) * kTraceSize;
+    auto at = [&](int back) { return ring[(tracePos_ + kTraceSize - back) % kTraceSize]; };  // 1 is the newest
+    int start = count;
+    for (int back = count; back < count * 2; ++back)
+        if (at(back + 1) <= 0 && at(back) > 0) {
+            start = back;
+            break;
+        }
+    bool heard = false;
+    out.resize(count);
+    for (int i = 0; i < count; ++i) {
+        out[i] = at(start - i);
+        heard |= std::abs(out[i]) > 1e-4f;
+    }
+    return heard;
+}
+
 void Synth::silence() {
     for (auto& v : voices_) v.stage = Voice::Stage::Off;
 }
@@ -39,6 +66,7 @@ void Synth::reset() {
     tail_ = 0;
     meter_.fill(0);
     effects_.clear();
+    equalizer_.clear();
     serial_ = 0;
     lpLeft_ = lpRight_ = 0;
     lfo_ = 0;
@@ -74,6 +102,17 @@ Instrument Synth::instrumentFor(int ch, int key, bool drum) const {
         i.release = 0.005f;
         return i;
     }
+    if (settings_.pack)
+        if (const UserInstrument* u = settings_.pack->find(program)) {
+            Instrument i;
+            i.attack = u->attack;
+            i.decay = u->decay;
+            i.sustain = u->sustain;
+            i.release = u->release;
+            i.transpose = u->octave * 12;
+            i.user = program;
+            return i;
+        }
     const Engine engine = engineFor(ch);
     if (engine == Engine::Fm) return fmMelodic(program);
     if (engine != Engine::Wavetable) return engineInstrument(engine, program);
@@ -251,7 +290,7 @@ void Synth::renderFontVoice(Voice& v, float* stereo, int frames, float& peak) {
     const float left = settings_.mono ? 0.7071f : float(std::cos(pan * kTau / 4));
     const float right = settings_.mono ? 0.7071f : float(std::sin(pan * kTau / 4));
     const int wheel = std::max(c.mod, c.pressure);
-    const double bend = v.drum ? 0 : c.bend / 8192.0 * c.bendRange + c.coarseTune - 64 +
+    const double bend = v.drum ? 0 : settings_.transpose + c.bend / 8192.0 * c.bendRange + c.coarseTune - 64 +
                                      (c.fineTune - 8192) / 8192.0;
     const double vib = wheel / 127.0 * 0.5 * std::sin(lfo_ * kTau);
     const double semitones = (v.key - r.rootKey) * r.keyScale + r.tune + bend + vib;
@@ -305,6 +344,7 @@ void Synth::renderFontVoice(Voice& v, float* stereo, int frames, float& peak) {
         reverbSend_[2 * n + 1] += out * right * toReverb;
         chorusSend_[2 * n] += out * left * toChorus;
         chorusSend_[2 * n + 1] += out * right * toChorus;
+        if (capture_) block_[size_t(v.channel) * frames + n] += v.low * amp * 2.0f;
         peak = std::max(peak, std::abs(v.low * amp * 2.0f));
     }
 }
@@ -481,6 +521,10 @@ bool Synth::channelWave(int ch, Wave& out) const {
         }
     } else {
         const Instrument& in = latest->inst;
+        if (const UserInstrument* u = in.user >= 0 && settings_.pack ? settings_.pack->find(in.user) : nullptr) {
+            out = u->wave;
+            return true;
+        }
         out = in.wave == kCustomWave ? settings_.custom : wave(in.wave);
         if (in.osc == Osc::Sampled) {
             for (int i = 0; i < 32; ++i)
@@ -568,6 +612,7 @@ void Synth::render(float* stereo, int frames) {
     std::array<float, kChannels> peak{};
     reverbSend_.assign(size_t(frames) * 2, 0.0f);
     chorusSend_.assign(size_t(frames) * 2, 0.0f);
+    if (capture_) block_.assign(size_t(kChannels) * frames, 0.0f);
 
     for (auto& v : voices_) {
         if (v.stage == Voice::Stage::Off) continue;
@@ -590,19 +635,27 @@ void Synth::render(float* stereo, int frames) {
 
         // Pitch is fixed for the block; vibrato is slow enough for that.
         const bool scc = v.userWave >= 0;
-        const bool fm = !scc && !v.drum && v.kind == Engine::Fm;
-        const bool extra = !scc && !v.drum && v.kind > Engine::Fm;
+        const UserInstrument* own = in.user >= 0 && settings_.pack ? settings_.pack->find(in.user) : nullptr;
+        const bool fm = !scc && !own && !v.drum && v.kind == Engine::Fm;
+        const bool extra = !scc && !own && !v.drum && v.kind > Engine::Fm;
         const float toReverb = c.reverb / 127.0f * settings_.reverb, toChorus = c.chorus / 127.0f * settings_.chorus;
         const bool nes = !v.drum && !fm && !scc && !extra && settings_.instruments == InstrumentSet::Famicom;
         const double detune = scc || nes ? 0 : settings_.detuneCents / 100.0 * ((v.channel % 5) - 2) / 2.0;
         const int wheel = std::max(c.mod, c.pressure);
         const double depth = in.vibrato + wheel / 127.0 * 0.5;
-        const double tune = v.drum ? 0 : c.coarseTune - 64 + (c.fineTune - 8192) / 8192.0;
+        const double tune = v.drum ? 0 : settings_.transpose + c.coarseTune - 64 + (c.fineTune - 8192) / 8192.0;
         const double bend = c.bend / 8192.0 * c.bendRange;
-        const double vib = v.age > 0.2 || wheel ? depth * std::sin(lfo_ * kTau) : 0;
-        const double note = v.key + in.transpose + bend + detune + tune + vib;
+        double vib = v.age > 0.2 || wheel ? depth * std::sin(lfo_ * kTau) : 0;
+        int arp = 0;
+        if (own) {  // its own vibrato and arpeggio; the mod wheel still works
+            vib = wheel / 127.0 * 0.5 * std::sin(lfo_ * kTau);
+            if (v.age > own->vibratoDelay)
+                vib += own->vibrato * std::sin((v.age - own->vibratoDelay) * own->vibratoRate * kTau);
+            if (own->arpLength > 1) arp = own->arp[size_t(v.age * own->arpRate) % own->arpLength];
+        }
+        const double note = v.key + in.transpose + arp + bend + detune + tune + vib;
         const double step = 440.0 * std::pow(2.0, (note - 69) / 12) * dt;
-        const Wave& w = scc ? userWaves_[v.userWave] : in.wave == kCustomWave ? settings_.custom : wave(in.wave);
+        const Wave& w = scc ? userWaves_[v.userWave] : own ? own->wave : in.wave == kCustomWave ? settings_.custom : wave(in.wave);
         const double index = fm ? in.index * (in.indexSustain + (1 - in.indexSustain) *
                                               std::exp(-v.age / std::max(in.indexDecay, 0.01f)))
                                 : 0;
@@ -765,10 +818,18 @@ void Synth::render(float* stereo, int frames) {
             reverbSend_[2 * n + 1] += out * right * toReverb;
             chorusSend_[2 * n] += out * left * toChorus;
             chorusSend_[2 * n + 1] += out * right * toChorus;
+            if (capture_) block_[size_t(v.channel) * frames + n] += sample * amp;
             peak[v.channel] = std::max(peak[v.channel], std::abs(sample * amp));
         }
     }
 
+    if (capture_) {
+        for (int ch = 0; ch < kChannels; ++ch) {
+            float* ring = traces_.data() + size_t(ch) * kTraceSize;
+            for (int n = 0; n < frames; ++n) ring[(tracePos_ + n) % kTraceSize] = block_[size_t(ch) * frames + n];
+        }
+        tracePos_ = (tracePos_ + frames) % kTraceSize;
+    }
     lfo_ = std::fmod(lfo_ + 5.5 * frames * dt, 1.0);
     for (int i = 0; i < kChannels; ++i)
         meter_[i] = std::max(peak[i], meter_[i] * float(std::exp(-frames * dt / 0.15)));
@@ -792,6 +853,8 @@ void Synth::render(float* stereo, int frames) {
     }
 
     effects_.process(stereo, reverbSend_.data(), chorusSend_.data(), frames);
+
+    equalizer_.process(stereo, frames, settings_.eq, rate_);
 
     const float a = settings_.lowpassHz > 0
                         ? float(1 - std::exp(-kTau * settings_.lowpassHz * dt)) : 1.0f;

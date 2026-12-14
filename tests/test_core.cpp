@@ -4,12 +4,18 @@
 #include <memory>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include "config.hpp"
+#include "library.hpp"
+#include "pack.hpp"
 #include "player.hpp"
+#include "midiwrite.hpp"
 #include "playlist.hpp"
+#include "presets.hpp"
 #include "text.hpp"
+#include "update.hpp"
 
 using namespace cw;
 
@@ -407,8 +413,38 @@ static void playlistAndVisuals() {
     const auto notes = songNotes(*t.song());
     CHECK(notes.size() == 2 && notes[0].key == 60 && std::abs(notes[0].end - 1.0f) < 1e-4f && notes[1].channel == 1);
     std::vector<uint32_t> pixels;
-    drawVideoFrame(pixels, 320, 180, notes, 0.5, 2.0, builtinTheme(0));
-    CHECK(pixels.size() == 320u * 180u);
+    // Every style draws something over the background, with and without extras.
+    Image picture{4, 4, std::vector<uint32_t>(16, 0xFFFFFFFF)}, title{8, 4, std::vector<uint32_t>(32, 0xFFFFFFFF)};
+    const Image back = fitBackground(picture, 320, 180, builtinTheme(0));
+    CHECK(back.pixels.size() == 320u * 180u && back.pixels[0] != builtinTheme(0).background);
+    Synth synth(48000);
+    synth.setCapture(true);
+    synth.message(0, 0x90, 69, 110);
+    std::vector<float> sound(4096);
+    synth.render(sound.data(), 2048);
+    Scene scene;
+    scene.notes = &notes;
+    scene.time = 0.5;
+    scene.duration = 2;
+    scene.traces.resize(1);
+    CHECK(synth.trace(0, kTraceShown, scene.traces[0].samples) && scene.traces[0].samples.size() == kTraceShown);
+    CHECK(!synth.trace(5, kTraceShown, sound));
+    for (int i = 0; i < 2048; ++i) scene.sound.push_back(std::sin(i * 0.1f));
+    CHECK(usedChannels(notes).size() == 2);
+    for (Visual style : {Visual::Notes, Visual::Scopes, Visual::Spectrum}) {
+        std::vector<float> bars;
+        scene.style = style;
+        scene.background = nullptr;
+        scene.title = nullptr;
+        drawScene(pixels, 320, 180, scene, builtinTheme(0), bars);
+        CHECK(pixels.size() == 320u * 180u);
+        CHECK(std::count(pixels.begin(), pixels.end(), builtinTheme(0).background) < 320 * 180);
+        scene.background = &back;
+        scene.title = &title;
+        drawScene(pixels, 320, 180, scene, builtinTheme(0), bars);
+        drawScene(pixels, 90, 160, scene, builtinTheme(0), bars);  // phone shape, wrong-size background
+        CHECK(pixels.size() == 90u * 160u);
+    }
 }
 
 static void soundOptions() {
@@ -471,7 +507,212 @@ static void video() {
     }
 }
 
+static void updates() {
+    CHECK(isNewer("v0.4.0", "0.3.0") && isNewer("0.10", "0.9.9") && isNewer("1.0", "0.99"));
+    CHECK(!isNewer("v0.3.0", "0.3.0") && !isNewer("0.3", "0.3.0") && !isNewer("0.2.9", "0.3") && !isNewer("", "0.1"));
+    Release r;
+    CHECK(parseRelease(R"({"html_url": "https://github.com/Fuzzret/ChipWrite/releases/tag/v1.2.0",
+                           "tag_name":"v1.2.0","author":{"html_url":"https://github.com/x"}})", r));
+    CHECK(r.version == "1.2.0");
+    CHECK(!parseRelease(R"({"html_url":"https://example.com/","tag_name":"v9"})", r));
+    CHECK(!parseRelease(R"({"message":"Not Found"})", r));
+}
+
+static void editingAndSaving() {
+    Track t;
+    t.at(0, {0xFF, 0x51, 3, 0x0F, 0x42, 0x40}).at(0, {0xC0, 24}).at(0, {0x90, 60, 80}).at(480, {0x80, 60, 0})
+     .at(0, {0xFF, 0x51, 3, 0x07, 0xA1, 0x20}).at(480, {0x91, 64, 90}).at(480, {0x81, 64, 0});
+    const auto song = t.song();
+    auto notes = songNotes(*song);
+    const Song same = parseMidi(writeMidi(withNotes(*song, notes)));
+    const auto back = songNotes(same);
+    CHECK(back.size() == notes.size() && same.tempos.size() == 2 && same.timeBase == 480);
+    for (size_t i = 0; i < back.size() && i < notes.size(); ++i)
+        CHECK(back[i].key == notes[i].key && back[i].channel == notes[i].channel &&
+              std::abs(back[i].start - notes[i].start) < 0.002f && std::abs(back[i].end - notes[i].end) < 0.002f);
+    CHECK(std::abs(same.duration - song->duration) < 0.002);
+
+    notes.erase(notes.begin());
+    notes.push_back({4.0f, 5.0f, 17, 72, 100});  // on the second port, past the old end
+    const Song changed = parseMidi(writeMidi(withNotes(*song, notes)));
+    const auto after = songNotes(changed);
+    CHECK(after.size() == 2 && after[1].channel == 17 && after[1].key == 72);
+    CHECK(std::abs(changed.duration - 5.0) < 0.002);
+}
+
+static void mixing() {
+    Track t;
+    t.at(0, {0xC0, 80}).at(0, {0x90, 69, 40}).at(0, {0x91, 57, 40}).at(1920, {0x80, 69, 0}).at(0, {0x81, 57, 0});
+    const auto song = t.song();
+    Synth source;
+    Settings s = source.settings();
+    s.detuneCents = 0;
+    s.reverb = 0;
+    source.setSettings(s);
+
+    auto loud = [&](const Settings& cfg) {
+        Player p;
+        p.synth.setSettings(cfg);
+        p.load(song);
+        p.synth.setMute(1, true);
+        p.play();
+        return rms(p, 1.0);
+    };
+    const double flat = loud(s);
+    Settings boosted = s;
+    boosted.eq[2] = 9;  // the 1 kHz band
+    CHECK(loud(boosted) > flat * 1.2);
+    Settings shifted = s;
+    shifted.transpose = 12;
+    Synth up;
+    up.setSettings(shifted);
+    up.message(0, 0xC0, 80, 0);
+    up.message(0, 0x90, 57, 100);
+    CHECK(std::abs(pitch(up) - 440) <= 4);
+
+    const float gain = loudnessGain(song, source);
+    CHECK(gain > 1.2f && gain < 10.0f);  // two quiet notes are brought up
+
+    const auto folder = std::filesystem::temp_directory_path() / "chipwrite-stems";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    CHECK(exportStems(song, source, folder.string(), "song", "wav") == 2);
+    int files = 0;
+    for (const auto& f : std::filesystem::directory_iterator(folder)) files += std::filesystem::file_size(f) > 4000;
+    CHECK(files == 2);
+    std::filesystem::remove_all(folder);
+
+    const std::string presets = (std::filesystem::temp_directory_path() / "chipwrite-presets").string();
+    std::filesystem::remove_all(presets);
+    SoundPreset p;
+    p.synth = boosted;
+    p.synth.transpose = -3;
+    p.channelEngine.fill(-1);
+    p.channelEngine[4] = 2;
+    CHECK(presetName(" ../a:b. ") == "ab" && !savePreset(presets, "../x", p));
+    CHECK(savePreset(presets, "mine", p) && listPresets(presets) == std::vector<std::string>{"mine"});
+    SoundPreset q;
+    CHECK(loadPreset(presets, "mine", q) && q.synth.transpose == -3 && q.synth.eq[2] == 9 && q.channelEngine[4] == 2);
+    deletePreset(presets, "mine");
+    CHECK(listPresets(presets).empty() && !loadPreset(presets, "mine", q));
+    std::filesystem::remove_all(presets);
+}
+
+static void composing() {
+    const Song blank = newSong(120, 2);
+    CHECK(std::abs(blank.duration - 4.0) < 1e-9 && blank.events.empty());
+    std::vector<Note> notes = {{0.0f, 0.5f, 2, 60, 90}, {1.0f, 1.5f, 2, 64, 30}};
+    Song song = withProgram(withNotes(blank, notes), 2, 33);
+    CHECK(std::abs(song.duration - 4.0) < 1e-9 && programOf(song, 2) == 33 && programOf(song, 0) == 0);
+    song = withProgram(song, 2, 40);  // replaces, not adds
+    const Song back = parseMidi(writeMidi(song));
+    CHECK(programOf(back, 2) == 40 && back.lyrics.empty() && std::abs(back.duration - 4.0) < 0.002);
+    CHECK(songNotes(back).size() == 2 && songNotes(back)[1].velocity == 30);
+
+    const Song fast = withTempo(back, 240);
+    CHECK(std::abs(fast.duration - 2.0) < 0.002 && std::abs(songNotes(fast)[1].start - 0.5f) < 0.002f);
+    CHECK(std::abs(parseMidi(writeMidi(fast)).tempos.front().bpm - 240) < 0.1);
+
+    Player p;  // a looped section never runs past its end
+    p.load(std::make_shared<const Song>(back));
+    p.loopFrom = 1;
+    p.loopTo = 2;
+    p.play();
+    rms(p, 5.0);
+    CHECK(p.playing() && p.position() >= 1 && p.position() <= 2.001);
+}
+
+static void instruments() {
+    InstrumentPack pack;
+    pack.name = "test";
+    UserInstrument u = instrumentFrom(0);
+    u.name = "Blip\nsneaky=1";
+    u.arp = {0, 4, 7};
+    u.arpLength = 3;
+    u.vibrato = 0.5f;
+    u.octave = -1;
+    pack.instruments[0] = u;
+    const std::string path = "pack-test/test.cwpack";
+    CHECK(savePack(pack, path));
+    const auto back = loadPack(path);
+    CHECK(back && back->name == "test" && back->instruments.size() == 1);
+    const UserInstrument* b = back ? back->find(0) : nullptr;
+    CHECK(b && b->arpLength == 3 && b->arp[2] == 7 && b->octave == -1 && b->wave == u.wave);
+    CHECK(b && b->name == "Blip sneaky=1" && std::abs(b->vibrato - 0.5f) < 0.001f);
+    CHECK(!loadPack("pack-test/missing.cwpack"));
+
+    // The pack's instrument changes what program 0 sounds like, and nothing else.
+    auto play = [&](std::shared_ptr<const InstrumentPack> with, int program) {
+        Synth synth(48000);
+        Settings s;
+        s.pack = std::move(with);
+        synth.setSettings(s);
+        synth.message(0, 0xC0, uint8_t(program), 0);
+        synth.message(0, 0x90, 60, 100);
+        std::vector<float> out(9600);
+        synth.render(out.data(), 4800);
+        return out;
+    };
+    CHECK(play(back, 0) != play(nullptr, 0));
+    CHECK(play(back, 40) == play(nullptr, 40));
+    std::filesystem::remove_all("pack-test");
+}
+
+static void libraryAndFading() {
+    std::filesystem::create_directories("lib-test/sub");
+    Song song = withNotes(newSong(120, 1), {{0.0f, 1.9f, 0, 60, 100}});
+    saveMidi(song, "lib-test/One.mid");
+    saveMidi(song, "lib-test/sub/two.mid");
+    std::ofstream("lib-test/notes.txt") << "not a song";
+    std::ofstream("lib-test/broken.mid") << "not a song either";
+
+    Library library;
+    library.folders = {"lib-test"};
+    library.update(scanFolders(library.folders, library));
+    CHECK(library.tracks.size() == 2 && std::abs(library.tracks[0].seconds - 2) < 0.1f);
+    CHECK(matches(library.tracks[0].path, "lib ONE") && !matches(library.tracks[0].path, "two"));
+    const std::string first = library.tracks[0].path;
+    library.played(first);
+    library.find(first)->favourite = true;
+    CHECK(library.save("lib-test/library.txt"));
+    Library back;
+    CHECK(back.load("lib-test/library.txt") && back.folders == library.folders && back.tracks.size() == 2);
+    CHECK(back.find(first) && back.find(first)->plays == 1 && back.find(first)->favourite);
+
+    std::filesystem::remove("lib-test/One.mid");  // a favourite is kept for when it comes back
+    std::filesystem::remove("lib-test/sub/two.mid");
+    back.update(scanFolders(back.folders, back));
+    CHECK(back.tracks.size() == 1 && !back.tracks[0].present && back.tracks[0].favourite);
+    std::filesystem::remove_all("lib-test");
+
+    // A crossfade ends after its length; gapless ends when the old song does.
+    auto shared = std::make_shared<const Song>(song);
+    for (double seconds : {0.5, 0.0}) {
+        Player player;
+        player.load(shared);
+        player.play();
+        rms(player, 1.0);
+        Crossfader fader;
+        fader.begin(player, seconds);
+        player.load(shared);
+        player.play();
+        std::vector<float> buffer(2 * 4800);
+        int blocks = 0;
+        for (; fader.active() && blocks < 200; ++blocks) {
+            player.render(buffer.data(), 4800);
+            fader.mix(buffer.data(), 4800);
+        }
+        CHECK(seconds > 0 ? blocks >= 5 && blocks <= 6 : blocks > 8 && blocks < 100);
+    }
+}
+
 int main() {
+    libraryAndFading();
+    instruments();
+    composing();
+    editingAndSaving();
+    mixing();
+    updates();
     playlistAndVisuals();
     soundOptions();
     video();
