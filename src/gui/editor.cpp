@@ -68,7 +68,7 @@ void copySelection(App& app) {
             n.end -= first;
             app.clipboard.push_back(n);
         }
-    app.say("Copied " + std::to_string(app.clipboard.size()) + " notes");
+    app.say(tr("Copied ") + std::to_string(app.clipboard.size()) + tr(" notes"));
 }
 
 void deleteSelection(App& app) {
@@ -114,22 +114,22 @@ void editKeys(App& app) {
 }
 
 std::string channelLabel(int channel) {
-    return "Ch " + std::to_string(channel + 1) + (channel % 16 == cw::kDrumChannel ? " drums" : "");
+    return tr("Ch ") + std::to_string(channel + 1) + (channel % 16 == cw::kDrumChannel ? tr(" drums") : "");
 }
 
 void songBar(App& app) {
     auto& p = app.player;
-    if (ImGui::Button("New song")) app.deferred.push_back([&app] { startNewSong(app); });
-    if (!p.song()) return;
+    if (ImGui::Button(tr("New song"))) app.deferred.push_back([&app] { startNewSong(app); });
+    if (!p.song() || p.song()->module) return;
     ImGui::SameLine();
-    if (ImGui::Checkbox("Edit notes", &app.editing) && app.editing) {
+    if (ImGui::Checkbox(tr("Edit notes"), &app.editing) && app.editing) {
         noteRange(app, app.rollLow, app.rollSpan);
         p.pause();
     }
     if (!app.editing) {
         unselect(app);
         ImGui::SameLine();
-        ImGui::TextDisabled("Click to seek, wheel to zoom");
+        ImGui::TextDisabled(tr("Click to seek, wheel to zoom"));
         return;
     }
     ImGui::SameLine();
@@ -147,7 +147,7 @@ void songBar(App& app) {
     const bool drums = app.editChannel % 16 == cw::kDrumChannel;
     const int program = cw::programOf(*p.song(), app.editChannel);
     ImGui::BeginDisabled(drums);
-    if (ImGui::BeginCombo("##instrument", drums ? "Drum kit" : cw::programName(program))) {
+    if (ImGui::BeginCombo("##instrument", drums ? tr("Drum kit") : cw::programName(program))) {
         for (int i = 0; i < 128; ++i) {
             ImGui::PushID(i);
             if (ImGui::Selectable(cw::programName(i), i == program)) {
@@ -161,16 +161,16 @@ void songBar(App& app) {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::SetNextItemWidth(px(90));
-    ImGui::Combo("##snap", &app.snap, "No snap\0Beat\0Half beat\0Quarter\0");
+    ImGui::Combo("##snap", &app.snap, tr("No snap\0Beat\0Half beat\0Quarter\0"));
     ImGui::SameLine();
     ImGui::BeginDisabled(app.undo.empty());
-    if (ImGui::Button("Undo")) undoNotes(app);
+    if (ImGui::Button(tr("Undo"))) undoNotes(app);
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Save as...")) showDialog(app, Pick::SaveSong);
+    if (ImGui::Button(tr("Save as..."))) showDialog(app, Pick::SaveSong);
     if (app.dirty) {
         ImGui::SameLine();
-        ImGui::TextDisabled("unsaved");
+        ImGui::TextDisabled(tr("unsaved"));
     }
 
     // Second row: the song as a whole.
@@ -194,7 +194,7 @@ void songBar(App& app) {
     if (!ImGui::IsItemActive()) app.tempoEntry = 0;
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("+4 bars")) {
+    if (ImGui::Button(tr("+4 bars"))) {
         pushUndo(app);
         cw::Song longer = *p.song();
         longer.duration += 16 * 60.0 / bpm;
@@ -202,7 +202,7 @@ void songBar(App& app) {
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(!anySelected(app));
-    if (ImGui::Button("Loop selection")) {
+    if (ImGui::Button(tr("Loop selection"))) {
         double from = 1e30, to = 0;
         for (const auto& n : app.notes)
             if (n.selected) {
@@ -217,7 +217,7 @@ void songBar(App& app) {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(p.loopTo <= p.loopFrom);
-    if (ImGui::Button("Clear loop")) p.loopFrom = p.loopTo = 0;
+    if (ImGui::Button(tr("Clear loop"))) p.loopFrom = p.loopTo = 0;
     ImGui::EndDisabled();
 }
 
@@ -229,7 +229,13 @@ void rollTab(App& app) {
     auto& p = app.player;
     songBar(app);
     if (!p.song()) {
-        ImGui::TextDisabled("Open a song to see its notes, or start a new one.");
+        ImGui::TextDisabled(tr("Open a song to see its notes, or start a new one."));
+        return;
+    }
+    if (p.song()->module) {
+        app.editing = false;
+        ImGui::TextDisabled(tr("A %s plays from its own data, so there are no notes to show or edit."),
+                            p.song()->module->format.c_str());
         return;
     }
     if (app.editing) editKeys(app);
@@ -409,7 +415,7 @@ void rollTab(App& app) {
     }
     if (ImGui::IsItemDeactivated()) commitNotes(app);
     draw->AddRectFilled(base, ImVec2(base.x + size.x, base.y + height), ink(cw::mix(t.background, t.text, 0.05f)));
-    draw->AddText(ImVec2(base.x + 2, base.y + 2), ink(t.text, 140), "Vel");
+    draw->AddText(ImVec2(base.x + 2, base.y + 2), ink(t.text, 140), tr("Vel"));
     for (const auto& n : app.notes) {
         if (n.channel != app.editChannel || n.start < left || n.start > left + seconds) continue;
         const float at = x(n.start), top = base.y + height * (1 - n.velocity / 127.0f);

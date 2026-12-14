@@ -30,7 +30,7 @@ static int run(int argc, const std::string* argv) {
         return 2;
     }
     try {
-        auto song = std::make_shared<const cw::Song>(cw::parseMidi(cw::readFile(argv[1])));
+        auto song = std::make_shared<const cw::Song>(cw::loadSongFile(argv[1]));
         cw::Synth synth(48000);
         cw::Settings settings;
         if (fm) settings.engine = cw::Engine::Fm;

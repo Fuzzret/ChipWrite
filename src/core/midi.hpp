@@ -1,5 +1,6 @@
 // Standard MIDI File loading: all tracks merged into one time-stamped list.
 #pragma once
+#include <memory>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -24,6 +25,8 @@ struct Tempo {
     double bpm = 120;
 };
 
+struct Module;  // tune.hpp
+
 struct Song {
     std::vector<Event> events;  // sorted by time
     std::vector<Lyric> lyrics;
@@ -31,10 +34,15 @@ struct Song {
     std::vector<Tempo> tempos;  // changes only; 120 BPM before the first
     int timeBase = 0;           // ticks per quarter note, 0 for SMPTE files
     double duration = 0;        // time of the last event, seconds
+    std::shared_ptr<const Module> module;  // MOD, XM, NSF or GBS instead of events
+    int track = 0;                         // which song of the module
 };
 
 // Throws std::runtime_error on data that is not a usable MIDI file.
 Song parseMidi(const std::vector<uint8_t>& data);
 std::vector<uint8_t> readFile(const std::string& utf8Path);
+// Any file the player opens: MIDI or a module. Throws like parseMidi.
+Song loadSongFile(const std::string& utf8Path);
+Song trackOf(std::shared_ptr<const Module> module, int track);
 
 }  // namespace cw

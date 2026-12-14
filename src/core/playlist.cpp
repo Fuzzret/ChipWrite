@@ -1,5 +1,7 @@
 #include "playlist.hpp"
 
+#include "tune.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -24,10 +26,12 @@ bool isMidiFile(const std::string& path) {
     return e == "mid" || e == "midi" || e == "smf" || e == "rmi";
 }
 
+bool isSongFile(const std::string& path) { return isMidiFile(path) || isModuleFile(path); }
+
 int Playlist::add(const std::string& path) {
     std::error_code error;
     if (!std::filesystem::is_directory(toPath(path), error)) {
-        if (!isMidiFile(path)) return 0;
+        if (!isSongFile(path)) return 0;
         files_.push_back(path);
         return 1;
     }
@@ -38,7 +42,7 @@ int Playlist::add(const std::string& path) {
         std::error_code ignored;
         if (!it->is_regular_file(ignored)) continue;
         const std::string file = fromPath(it->path());
-        if (isMidiFile(file)) found.push_back(file);
+        if (isSongFile(file)) found.push_back(file);
     }
     std::sort(found.begin(), found.end());
     files_.insert(files_.end(), found.begin(), found.end());

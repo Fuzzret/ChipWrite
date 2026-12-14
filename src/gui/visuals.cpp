@@ -11,9 +11,6 @@
 
 namespace {
 
-const char* const kStyles[] = {"Falling notes", "Channel scopes", "Spectrum"};
-const char* const kSizes[] = {"1280 x 720", "1920 x 1080", "720 x 1280 (phone)", "1080 x 1920 (phone)"};
-
 // The title in pixels for a picture of this size; redrawn only when needed.
 const cw::Image& titleFor(App& app, int width, int height) {
     const std::string key = app.config.videoTitle + "|" + std::to_string(width) + "x" + std::to_string(height);
@@ -46,15 +43,20 @@ void showPicture(App& app, ImVec2 size, int width, int height) {
     const cw::Theme theme = app.theme();
     cw::Scene scene;
     scene.style = cw::Visual(app.config.visual);
+    const cw::Tune* tune = p.tune();
+    if (tune && scene.style == cw::Visual::Notes) scene.style = cw::Visual::Scopes;
     scene.time = p.position();
     scene.duration = p.duration();
     scene.sampleRate = p.synth.sampleRate();
-    p.synth.setCapture(scene.style == cw::Visual::Scopes);
+    p.setCapture(scene.style == cw::Visual::Scopes);
+    std::vector<int> channels = cw::usedChannels(app.notes);
+    if (tune)
+        for (int c = 0; c < tune->channels(); ++c) channels.push_back(c);
     if (scene.style == cw::Visual::Scopes)
-        for (int channel : cw::usedChannels(app.notes)) {
+        for (int channel : channels) {
             cw::Trace trace;
             trace.channel = channel;
-            if (!p.playing() || !p.synth.trace(channel, cw::kTraceShown, trace.samples)) trace.samples.clear();
+            if (!p.playing() || !p.trace(channel, cw::kTraceShown, trace.samples)) trace.samples.clear();
             scene.traces.push_back(std::move(trace));
         }
     if (scene.style == cw::Visual::Spectrum) {
@@ -100,7 +102,7 @@ void loadBackground(App& app, const std::string& path) {
     SDL_DestroySurface(loaded);
     if (!argb || argb->w > 16384 || argb->h > 16384) {
         SDL_DestroySurface(argb);
-        app.say("Could not read that picture (PNG or BMP)");
+        app.say(tr("Could not read that picture (PNG or BMP)"));
         return;
     }
     app.background = {argb->w, argb->h, {}};
@@ -130,27 +132,29 @@ void fullscreenView(App& app) {
 
 void visualsTab(App& app) {
     ImGui::SetNextItemWidth(px(150));
-    ImGui::Combo("##style", &app.config.visual, kStyles, 3);
+    const char* styles[] = {tr("Falling notes"), tr("Channel scopes"), tr("Spectrum")};
+    ImGui::Combo("##style", &app.config.visual, styles, 3);
     ImGui::SameLine();
     ImGui::SetNextItemWidth(px(180));
-    ImGui::Combo("##size", &app.config.videoSize, kSizes, 4);
+    const char* sizes[] = {"1280 x 720", "1920 x 1080", tr("720 x 1280 (phone)"), tr("1080 x 1920 (phone)")};
+    ImGui::Combo("##size", &app.config.videoSize, sizes, 4);
     ImGui::SameLine();
     ImGui::BeginDisabled(!app.player.song() || !cw::videoSupported());
-    if (ImGui::Button("Save video...")) showDialog(app, Pick::Video);
+    if (ImGui::Button(tr("Save video..."))) showDialog(app, Pick::Video);
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Full screen")) app.deferred.push_back([&app] { setFullscreen(app, true); });
+    if (ImGui::Button(tr("Full screen"))) app.deferred.push_back([&app] { setFullscreen(app, true); });
 
     char title[121];
     std::snprintf(title, sizeof title, "%s", app.config.videoTitle.c_str());
     ImGui::SetNextItemWidth(px(280));
-    if (ImGui::InputTextWithHint("##title", "Title shown in the video", title, sizeof title))
+    if (ImGui::InputTextWithHint("##title", tr("Title shown in the video"), title, sizeof title))
         app.config.videoTitle = title;
     ImGui::SameLine();
-    if (ImGui::Button("Background...")) showDialog(app, Pick::Background);
+    if (ImGui::Button(tr("Background..."))) showDialog(app, Pick::Background);
     if (app.background.width) {
         ImGui::SameLine();
-        if (ImGui::Button("Remove")) {
+        if (ImGui::Button(tr("Remove"))) {
             app.background = {};
             app.fitted = {};
             app.config.videoBackground.clear();

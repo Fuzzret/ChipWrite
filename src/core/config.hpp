@@ -36,6 +36,7 @@ struct Config {
     int visual = 0, videoSize = 0;
     std::string videoTitle, videoBackground;
     double between = -1;  // seconds of crossfade; 0 gapless, below 0 a normal stop
+    int language = 0;  // 0 the system's, 1 English, 2 Japanese
     bool mediaKeys = true;                 // play/pause and skip keys work in the background
     std::vector<std::string> songPresets;  // "preset name|song path"
     bool checkUpdates = true;  // ask GitHub for a newer release at startup

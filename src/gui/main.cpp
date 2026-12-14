@@ -66,7 +66,7 @@ void SDLCALL feedAudio(void* userdata, SDL_AudioStream* stream, int additional, 
 
 bool loadSong(App& app, const std::string& path) {
     try {
-        auto song = std::make_shared<const cw::Song>(cw::parseMidi(cw::readFile(path)));
+        auto song = std::make_shared<const cw::Song>(cw::loadSongFile(path));
         auto notes = cw::songNotes(*song);
         {
             std::lock_guard<std::mutex> g(app.lock);
@@ -101,10 +101,10 @@ bool loadSong(App& app, const std::string& path) {
         recent.erase(std::remove(recent.begin(), recent.end(), path), recent.end());
         recent.insert(recent.begin(), path);
         if (recent.size() > 10) recent.resize(10);
-        app.say("Loaded " + baseName(path));
+        app.say(tr("Loaded ") + baseName(path));
         return true;
     } catch (const std::exception& e) {
-        app.say("Could not open " + baseName(path) + ": " + e.what());
+        app.say(tr("Could not open ") + baseName(path) + ": " + e.what());
         return false;
     }
 }
@@ -122,7 +122,7 @@ void openSoundFont(App& app, const std::string& path, bool select) {
             s.instruments = cw::InstrumentSet::SoundFont;
             app.player.synth.setSettings(s);
         }
-        app.say("SoundFont: " + baseName(path));
+        app.say(tr("SoundFont: ") + baseName(path));
     } catch (const std::exception& e) {
         app.say(e.what());
     }
@@ -157,7 +157,7 @@ void startJob(App& app, std::function<std::string()> job) {
         try {
             app.say(job());
         } catch (const std::exception& e) {
-            app.say(std::string("Export failed: ") + e.what());
+            app.say(std::string(tr("Export failed: ")) + e.what());
         }
         app.working = false;
     });
@@ -184,14 +184,14 @@ void startStems(App& app, const std::string& folder) {
             app.progress = float(p);
             return !app.cancel;
         });
-        return (app.cancel ? "Cancelled after " : "Saved ") + std::to_string(count) + " channel files to " + folder;
+        return (app.cancel ? tr("Cancelled after ") : tr("Saved ")) + std::to_string(count) + tr(" channel files to ") + folder;
     });
 }
 
 void importPack(App& app, const std::string& path) {
     auto pack = cw::loadPack(path);
     if (!pack) {
-        app.say("Not an instrument pack: " + baseName(path));
+        app.say(tr("Not an instrument pack: ") + baseName(path));
         return;
     }
     // Never write over a pack that is already there.
@@ -200,14 +200,14 @@ void importPack(App& app, const std::string& path) {
     pack->name = base;
     for (int i = 2; cw::loadPack(packFile(app, pack->name)); ++i) pack->name = base + " " + std::to_string(i);
     if (!cw::savePack(*pack, packFile(app, pack->name))) {
-        app.say("Could not save the pack");
+        app.say(tr("Could not save the pack"));
         return;
     }
     std::lock_guard<std::mutex> g(app.lock);
     cw::Settings settings = app.player.synth.settings();
     settings.pack = pack;
     app.player.synth.setSettings(settings);
-    app.say("Using instrument pack " + pack->name);
+    app.say(tr("Using instrument pack ") + pack->name);
 }
 
 void exportPack(App& app, const std::string& path) {
@@ -216,7 +216,7 @@ void exportPack(App& app, const std::string& path) {
         std::lock_guard<std::mutex> g(app.lock);
         pack = app.player.synth.settings().pack;
     }
-    if (pack) app.say(cw::savePack(*pack, path) ? "Saved " + path : "Could not save " + path);
+    if (pack) app.say(cw::savePack(*pack, path) ? tr("Saved ") + path : tr("Could not save ") + path);
 }
 
 void saveSong(App& app, const std::string& path) {
@@ -226,12 +226,16 @@ void saveSong(App& app, const std::string& path) {
         song = app.player.sharedSong();
     }
     if (!song) return;
+    if (song->module) {
+        app.say(tr("A module cannot be saved as MIDI"));
+        return;
+    }
     try {
         cw::saveMidi(*song, path);
         app.dirty = false;
         app.songPath = path;
         app.playlist.add(path);
-        app.say("Saved " + path);
+        app.say(tr("Saved ") + path);
     } catch (const std::exception& e) {
         app.say(e.what());
     }
@@ -295,7 +299,7 @@ void startExport(App& app, const std::string& path) {
             app.progress = float(p);
             return !app.cancel;
         });
-        return done ? "Saved " + path : std::string("Export cancelled");
+        return done ? tr("Saved ") + path : std::string(tr("Export cancelled"));
     });
 }
 
@@ -371,7 +375,7 @@ void App::say(const std::string& text) {
 cw::Theme App::theme() const {
     if (config.theme < cw::kThemeCount) return cw::builtinTheme(config.theme);
     const auto& c = config.colors;
-    return {"Custom", c[0], c[1], c[2], c[3], c[4], c[5]};
+    return {tr("Custom"), c[0], c[1], c[2], c[3], c[4], c[5]};
 }
 
 std::string baseName(const std::string& path) { return path.substr(path.find_last_of("/\\") + 1); }
@@ -379,7 +383,7 @@ std::string baseName(const std::string& path) { return path.substr(path.find_las
 void addFiles(App& app, const std::vector<std::string>& paths) {
     int added = 0;
     for (const auto& p : paths) added += app.playlist.add(p);
-    app.say("Added " + std::to_string(added) + (added == 1 ? " song" : " songs") + " to the playlist");
+    app.say(tr("Added ") + std::to_string(added) + (added == 1 ? tr(" song") : tr(" songs")) + tr(" to the playlist"));
 }
 
 void playIndex(App& app, int index) {
@@ -409,7 +413,7 @@ void openFiles(App& app, const std::vector<std::string>& paths) {
         if (found == files.end()) {
             index = app.playlist.size();
             if (!app.playlist.add(path)) {
-                app.say("Not a MIDI file: " + baseName(path));
+                app.say(tr("Not a song file: ") + baseName(path));
                 continue;
             }
         }
@@ -423,7 +427,8 @@ void skip(App& app, int direction) {
 }
 
 void showDialog(App& app, Pick pick) {
-    static const SDL_DialogFileFilter midi[] = {{"MIDI files", "mid;midi;smf;rmi"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter saved[] = {{"MIDI files", "mid"}};
+    static const SDL_DialogFileFilter midi[] = {{"Songs", "mid;midi;smf;rmi;mod;xm;nsf;gbs"}, {"All files", "*"}};
     static const SDL_DialogFileFilter font[] = {{"SoundFont", "sf2"}};
     static const SDL_DialogFileFilter video[] = {{"MP4 video", "mp4"}};
     static const SDL_DialogFileFilter packs[] = {{"Instrument pack", "cwpack"}};
@@ -442,7 +447,7 @@ void showDialog(App& app, Pick pick) {
         case Pick::LibraryFolder:
         case Pick::StemFolder: SDL_ShowOpenFolderDialog(onPicked, ticket, app.window, nullptr, false); break;
         case Pick::SaveSong:
-        case Pick::SaveTake: SDL_ShowSaveFileDialog(onPicked, ticket, app.window, midi, 1, nullptr); break;
+        case Pick::SaveTake: SDL_ShowSaveFileDialog(onPicked, ticket, app.window, saved, 1, nullptr); break;
         case Pick::SoundFont: SDL_ShowOpenFileDialog(onPicked, ticket, app.window, font, 1, nullptr, false); break;
         case Pick::Export:
             SDL_ShowSaveFileDialog(onPicked, ticket, app.window, audio.data(), int(audio.size()), nullptr);
@@ -466,7 +471,7 @@ void convertPlaylist(App& app, const std::string& folder) {
         int saved = 0, failed = 0;
         for (size_t i = 0; i < files.size() && !app.cancel; ++i) {
             try {
-                const auto song = std::make_shared<const cw::Song>(cw::parseMidi(cw::readFile(files[i])));
+                const auto song = std::make_shared<const cw::Song>(cw::loadSongFile(files[i]));
                 const std::string stem = fromPath(toPath(files[i]).stem());
                 std::filesystem::path out = toPath(folder) / toPath(stem + "." + extension);
                 for (int n = 2; std::filesystem::exists(out); ++n)
@@ -479,9 +484,9 @@ void convertPlaylist(App& app, const std::string& folder) {
                 ++failed;
             }
         }
-        std::string text = (app.cancel ? "Cancelled after " : "Converted ") + std::to_string(saved) + " of " +
-                           std::to_string(files.size()) + " songs";
-        if (failed) text += ", " + std::to_string(failed) + " failed";
+        std::string text = (app.cancel ? tr("Cancelled after ") : tr("Converted ")) + std::to_string(saved) + tr(" of ") +
+                           std::to_string(files.size()) + tr(" songs");
+        if (failed) text += ", " + std::to_string(failed) + tr(" failed");
         return text;
     });
 }
@@ -498,7 +503,7 @@ void startVideo(App& app, const std::string& path) {
             app.progress = float(p);
             return !app.cancel;
         }, look);
-        return done ? "Saved " + path : std::string("Export cancelled");
+        return done ? tr("Saved ") + path : std::string(tr("Export cancelled"));
     });
 }
 
@@ -520,10 +525,10 @@ void checkForUpdates(App& app, bool announce) {
                 std::lock_guard<std::mutex> g(app.statusLock);
                 app.update = latest;
             } else if (announce) {
-                app.say("You have the latest version, " CHIPWRITE_VERSION);
+                app.say(std::string(tr("You have the latest version, ")) + CHIPWRITE_VERSION);
             }
         } catch (const std::exception& e) {
-            if (announce) app.say(std::string("Update check failed: ") + e.what());
+            if (announce) app.say(std::string(tr("Update check failed: ")) + e.what());
         }
         app.checking = false;
     });
@@ -548,7 +553,7 @@ void setMidiDevice(App& app, const std::string& name) {
         if (app.liveEvents.size() < 1024)  // without a sound device nothing drains this
             app.liveEvents.push_back(uint32_t(status) | uint32_t(d1) << 8 | uint32_t(d2) << 16);
     });
-    app.say(opened ? "MIDI keyboard: " + name : "Could not open MIDI device " + name);
+    app.say(opened ? tr("MIDI keyboard: ") + name : tr("Could not open MIDI device ") + name);
 }
 
 std::string presetFolder(const App& app) { return app.dataDir + "presets"; }
@@ -617,7 +622,7 @@ void startNewSong(App& app) {
     app.editChannel = 0;
     app.rollLow = 48;
     app.rollSpan = 36;
-    app.say("New song. Drag on the grid to add notes.");
+    app.say(tr("New song. Drag on the grid to add notes."));
 }
 
 void startRecording(App& app) {
@@ -632,7 +637,7 @@ void startRecording(App& app) {
     }
     app.recordStart = SDL_GetTicks();
     app.recording = true;
-    app.say("Recording from the MIDI keyboard...");
+    app.say(tr("Recording from the MIDI keyboard..."));
 }
 
 void stopRecording(App& app) {
@@ -644,7 +649,7 @@ void stopRecording(App& app) {
         if (!played) app.take.clear();
     }
     if (played) showDialog(app, Pick::SaveTake);
-    else app.say("Nothing was played, so there is nothing to save");
+    else app.say(tr("Nothing was played, so there is nothing to save"));
 }
 
 void setMini(App& app, bool mini) {
@@ -683,6 +688,15 @@ void moveOn(App& app) {
     app.pendingFade = between;
     playIndex(app, next);
     app.pendingFade = -1;
+}
+
+void selectTrack(App& app, int track) {
+    std::lock_guard<std::mutex> g(app.lock);
+    const cw::Song* song = app.player.song();
+    if (!song || !song->module || track < 0 || track >= song->module->tracks) return;
+    app.fader.stop();
+    app.player.load(std::make_shared<const cw::Song>(cw::trackOf(song->module, track)));
+    app.player.play();
 }
 
 // usage: chipwrite [song.mid ...] [--config file] [--screenshot out.bmp [--show-settings] [--tab n]]
@@ -731,6 +745,7 @@ int main(int argc, char** argv) {
     auto appStorage = std::make_unique<App>(cw::loadConfig(configPath));
     App& app = *appStorage;
     app.dataDir = dataDir;
+    setLanguage(app.config.language);
     app.library.load(dataDir + "library.txt");
     if (!app.library.folders.empty() && ordinary) startScan(app);
     if (!app.config.videoBackground.empty()) loadBackground(app, app.config.videoBackground);
@@ -784,7 +799,7 @@ int main(int argc, char** argv) {
     if (SDL_InitSubSystem(SDL_INIT_AUDIO))
         audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feedAudio, &app);
     if (audio) SDL_ResumeAudioStreamDevice(audio);
-    else app.say(std::string("No audio device: ") + SDL_GetError());
+    else app.say(std::string(tr("No audio device: ")) + SDL_GetError());
 
     if (!app.config.soundFont.empty()) openSoundFont(app, app.config.soundFont, false);
     setLiveProgram(app, app.config.liveProgram);

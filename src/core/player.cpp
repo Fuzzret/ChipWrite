@@ -16,6 +16,48 @@ void Player::load(std::shared_ptr<const Song> song) {
     next_ = 0;
     loopFrom = loopTo = 0;
     synth.reset();
+    equalizer_.clear();
+    tune_.reset();
+    if (song_ && song_->module) {
+        tune_ = song_->module->open(synth.sampleRate(), song_->track);
+        tune_->setCapture(capture_);
+    }
+}
+
+void Player::setCapture(bool on) {
+    capture_ = on;
+    synth.setCapture(on);
+    if (tune_) tune_->setCapture(on);
+}
+
+bool Player::trace(int channel, int count, std::vector<float>& out) const {
+    return tune_ ? tune_->trace(channel, count, out) : synth.trace(channel, count, out);
+}
+
+void Player::renderTune(float* stereo, int frames) {
+    const int rate = synth.sampleRate();
+    bool solo = false;
+    for (int c = 0; c < tune_->channels(); ++c) solo = solo || synth.soloed(c);
+    for (int c = 0; c < tune_->channels(); ++c) tune_->setMute(c, synth.muted(c) || (solo && !synth.soloed(c)));
+    tune_->render(stereo, frames, speed);
+    const bool section = loopTo > loopFrom && loopFrom < song_->duration;
+    for (int i = 0; i < frames; ++i) {
+        float fade = 1;
+        if (song_->module->fade && !section)
+            fade = float(std::clamp((song_->duration - position_ - i * speed / rate) / 5, 0.0, 1.0));
+        float left = stereo[2 * i] * fade, right = stereo[2 * i + 1] * fade;
+        if (synth.settings().mono) left = right = (left + right) / 2;
+        stereo[2 * i] = left;
+        stereo[2 * i + 1] = right;
+    }
+    equalizer_.process(stereo, frames, synth.settings().eq, rate);
+    position_ += frames * speed / rate;
+    if (section) {
+        if (position_ >= std::min(loopTo, song_->duration)) seek(loopFrom);
+    } else if (position_ >= song_->duration) {
+        if (loop && song_->duration > 0) seek(0);
+        else playing_ = false;
+    }
 }
 
 void Player::replace(std::shared_ptr<const Song> song) {
@@ -37,6 +79,7 @@ void Player::stop() {
 }
 
 bool Player::finished() const {
+    if (tune_) return position_ >= song_->duration;
     return song_ && next_ >= song_->events.size() && position_ >= song_->duration &&
            synth.activeVoices() == 0 && !synth.tailing();
 }
@@ -48,7 +91,18 @@ void Player::dispatch(const Event& e) {
 
 void Player::seek(double seconds) {
     if (!song_) return;
-    position_ = std::clamp(seconds, 0.0, song_->duration);
+    const double to = std::clamp(seconds, 0.0, song_->duration);
+    if (tune_) {  // a module only runs forwards
+        if (to < position_) {
+            tune_ = song_->module->open(synth.sampleRate(), song_->track);
+            tune_->setCapture(capture_);
+            position_ = 0;
+        }
+        tune_->skip(to - position_, 1);
+        position_ = to;
+        return;
+    }
+    position_ = to;
     synth.beginChase(position_);
     next_ = 0;
     // Events exactly at the target are left for render() to play normally.
@@ -62,6 +116,10 @@ void Player::seek(double seconds) {
 void Player::render(float* stereo, int frames) {
     if (!song_ || !playing_) {
         std::fill(stereo, stereo + frames * 2, 0.0f);
+        return;
+    }
+    if (tune_) {
+        renderTune(stereo, frames);
         return;
     }
     const double perFrame = speed / synth.sampleRate();
@@ -228,6 +286,12 @@ int exportStems(std::shared_ptr<const Song> song, const Synth& source, const std
     std::vector<int> channels;
     for (int c = 0; c < kChannels; ++c)
         if (used[c] && !source.muted(c)) channels.push_back(c);
+    std::unique_ptr<Tune> names;
+    if (song->module) {
+        names = song->module->open(8000, song->track);
+        for (int c = 0; c < names->channels(); ++c)
+            if (!source.muted(c)) channels.push_back(c);
+    }
 
     // One gain for all stems, so that together they still add up to the mix.
     const float gain = source.settings().normalize ? loudnessGain(song, source) : 1.0f;
@@ -262,17 +326,21 @@ bool exportVideo(std::shared_ptr<const Song> song, const Synth& source, const Th
     Player player(kRate);
     prepare(player, song, source);
     const std::vector<Note> notes = songNotes(*song);
-    player.synth.setCapture(look.style == Visual::Scopes);
+    // A module has no notes to fall, so it gets the oscilloscopes instead.
+    const Visual style = song->module && look.style == Visual::Notes ? Visual::Scopes : look.style;
+    player.setCapture(style == Visual::Scopes);
     const Image background = fitBackground(look.background, width, height, theme);
     Scene scene;
-    scene.style = look.style;
+    scene.style = style;
     scene.notes = &notes;
     scene.duration = song->duration;
     scene.sampleRate = kRate;
     if (background.width) scene.background = &background;
     if (look.title.width) scene.title = &look.title;
     std::vector<float> bars;
-    const std::vector<int> channels = usedChannels(notes);
+    std::vector<int> channels = usedChannels(notes);
+    if (player.tune())
+        for (int c = 0; c < player.tune()->channels(); ++c) channels.push_back(c);
 
     const std::filesystem::path path(std::u8string(utf8Path.begin(), utf8Path.end()));
     auto writer = openVideo(utf8Path, width, height, kFps, kRate);
@@ -289,16 +357,16 @@ bool exportVideo(std::shared_ptr<const Song> song, const Synth& source, const Th
             scene.time = double(frame) / kFps * player.speed;
             player.render(sound.data(), kPerFrame);
             for (float& v : sound) v *= gain;
-            if (look.style == Visual::Spectrum) {  // the last two frames of sound, in mono
+            if (style == Visual::Spectrum) {  // the last two frames of sound, in mono
                 if (scene.sound.size() >= size_t(kPerFrame) * 2)
                     scene.sound.erase(scene.sound.begin(), scene.sound.begin() + kPerFrame);
                 for (int i = 0; i < kPerFrame; ++i) scene.sound.push_back((sound[2 * i] + sound[2 * i + 1]) / 2);
             }
-            if (look.style == Visual::Scopes) {
+            if (style == Visual::Scopes) {
                 scene.traces.resize(channels.size());
                 for (size_t i = 0; i < channels.size(); ++i) {
                     scene.traces[i].channel = channels[i];
-                    if (!player.synth.trace(channels[i], kTraceShown, scene.traces[i].samples))
+                    if (!player.trace(channels[i], kTraceShown, scene.traces[i].samples))
                         scene.traces[i].samples.clear();
                 }
             }

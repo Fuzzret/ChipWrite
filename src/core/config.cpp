@@ -5,6 +5,8 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <locale>
+#include <sstream>
 
 namespace cw {
 namespace {
@@ -13,11 +15,24 @@ std::filesystem::path toPath(const std::string& s) {
     return std::filesystem::path(std::u8string(s.begin(), s.end()));
 }
 
-// from_chars ignores the locale, so a saved file reads the same everywhere.
+// Reads a number ignoring the locale, so a saved file reads the same everywhere.
+std::from_chars_result parse(const char* from, const char* end, double& out) {
+#if defined(__cpp_lib_to_chars)
+    return std::from_chars(from, end, out);
+#else  // some libraries (Apple's) only read whole numbers this way
+    const char* stop = from;
+    while (stop < end && *stop != ',') ++stop;
+    std::istringstream in(std::string(from, stop));
+    in.imbue(std::locale::classic());
+    if (!(in >> out)) return {from, std::errc::invalid_argument};
+    return {stop, std::errc()};
+#endif
+}
+
 template <class T>
 void number(const std::string& text, T& out, double low, double high) {
     double v = 0;
-    const auto r = std::from_chars(text.data(), text.data() + text.size(), v);
+    const auto r = parse(text.data(), text.data() + text.size(), v);
     if (r.ec == std::errc() && v >= low && v <= high) out = static_cast<T>(v);
 }
 
@@ -27,7 +42,7 @@ void list(const std::string& text, int count, F store) {
     size_t at = 0;
     for (int i = 0; i < count && at < text.size(); ++i) {
         double v = 0;
-        const auto r = std::from_chars(text.data() + at, text.data() + text.size(), v);
+        const auto r = parse(text.data() + at, text.data() + text.size(), v);
         if (r.ec != std::errc()) return;
         store(i, v);
         at = size_t(r.ptr - text.data()) + 1;
@@ -74,6 +89,7 @@ Config loadConfig(const std::string& utf8Path) {
         else if (key == "videotitle") c.videoTitle = value.substr(0, 120);
         else if (key == "videobackground") c.videoBackground = value;
         else if (key == "between") c.between = value.rfind("-", 0) == 0 ? -1 : std::min(12.0, std::max(0, n) * 1.0);
+        else if (key == "language" && n >= 0 && n <= 2) c.language = n;
         else if (key == "mediakeys" && n >= 0) c.mediaKeys = n != 0;
         else if (key == "songpreset" && c.songPresets.size() < 500) c.songPresets.push_back(value);
         else if (key == "cutoff") number(value, c.synth.params.cutoff, 0.1, 8);
@@ -145,6 +161,7 @@ bool saveConfig(const Config& c, const std::string& utf8Path) {
     for (int i = 0; i < kBands; ++i) eq[i] = int(c.synth.eq[i] * 10 + (c.synth.eq[i] < 0 ? -0.5f : 0.5f));
     row("eq", eq);
     put("mediakeys", c.mediaKeys);
+    put("language", c.language);
     put("between", c.between < 0 ? -1 : int(c.between + 0.5));
     put("visual", c.visual);
     put("videosize", c.videoSize);

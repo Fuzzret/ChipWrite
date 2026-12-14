@@ -34,7 +34,7 @@ public:
     bool save(const std::string& utf8Path) const;
 };
 
-// Every MIDI file under the folders, sorted by path. Lengths already in `known`
+// Every song file under the folders, sorted by path. Lengths already in `known`
 // are reused, so only new files are read. `keepGoing` can stop it early.
 std::vector<FoundSong> scanFolders(const std::vector<std::string>& folders, const Library& known,
                                    const std::function<bool()>& keepGoing = {});

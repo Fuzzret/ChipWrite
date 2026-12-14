@@ -54,17 +54,17 @@ void takeScan(App& app) {
 
 void libraryTab(App& app) {
     auto& library = app.library;
-    if (ImGui::Button("Add folder...")) showDialog(app, Pick::LibraryFolder);
+    if (ImGui::Button(tr("Add folder..."))) showDialog(app, Pick::LibraryFolder);
     ImGui::SameLine();
     ImGui::BeginDisabled(library.folders.empty());
-    if (ImGui::Button("Folders")) ImGui::OpenPopup("folders");
+    if (ImGui::Button(tr("Folders"))) ImGui::OpenPopup("folders");
     ImGui::SameLine();
-    if (ImGui::Button("Rescan")) startScan(app);
+    if (ImGui::Button(tr("Rescan"))) startScan(app);
     ImGui::EndDisabled();
     if (ImGui::BeginPopup("folders")) {
         for (size_t i = 0; i < library.folders.size(); ++i) {
             ImGui::PushID(int(i));
-            const bool gone = ImGui::SmallButton("Remove");
+            const bool gone = ImGui::SmallButton(tr("Remove"));
             ImGui::SameLine();
             ImGui::TextUnformatted(library.folders[i].c_str());
             ImGui::PopID();
@@ -79,22 +79,22 @@ void libraryTab(App& app) {
     }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(px(200));
-    ImGui::InputTextWithHint("##search", "Search", app.searchText, sizeof app.searchText);
+    ImGui::InputTextWithHint("##search", tr("Search"), app.searchText, sizeof app.searchText);
     ImGui::SameLine();
-    ImGui::Checkbox("Favourites", &app.favouritesOnly);
+    ImGui::Checkbox(tr("Favourites"), &app.favouritesOnly);
     ImGui::SameLine();
     ImGui::SetNextItemWidth(px(130));
-    ImGui::Combo("##sort", &app.librarySort, "By name\0Most played\0");
+    ImGui::Combo("##sort", &app.librarySort, tr("By name\0Most played\0"));
 
     const std::vector<int> rows = visible(app);
     if (library.folders.empty()) {
-        ImGui::TextDisabled("Add the folders where you keep your MIDI files.");
+        ImGui::TextDisabled(tr("Add the folders where you keep your MIDI files."));
         return;
     }
-    ImGui::TextDisabled(app.scanning ? "Looking through your folders..." : "%d songs", int(rows.size()));
+    ImGui::TextDisabled(app.scanning ? tr("Looking through your folders...") : tr("%d songs"), int(rows.size()));
     ImGui::SameLine();
     ImGui::BeginDisabled(rows.empty());
-    if (ImGui::SmallButton("Play these"))
+    if (ImGui::SmallButton(tr("Play these")))
         app.deferred.push_back([&app, rows] {
             std::vector<std::string> files;
             for (int i : rows)
@@ -108,11 +108,11 @@ void libraryTab(App& app) {
     const ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV;
     if (!ImGui::BeginTable("songs", 5, flags)) return;
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("Fav", ImGuiTableColumnFlags_WidthFixed, px(32));
-    ImGui::TableSetupColumn("Song", ImGuiTableColumnFlags_WidthStretch, 3);
-    ImGui::TableSetupColumn("Folder", ImGuiTableColumnFlags_WidthStretch, 2);
-    ImGui::TableSetupColumn("Length", ImGuiTableColumnFlags_WidthFixed, px(56));
-    ImGui::TableSetupColumn("Plays", ImGuiTableColumnFlags_WidthFixed, px(48));
+    ImGui::TableSetupColumn(tr("Fav"), ImGuiTableColumnFlags_WidthFixed, px(32));
+    ImGui::TableSetupColumn(tr("Song"), ImGuiTableColumnFlags_WidthStretch, 3);
+    ImGui::TableSetupColumn(tr("Folder"), ImGuiTableColumnFlags_WidthStretch, 2);
+    ImGui::TableSetupColumn(tr("Length"), ImGuiTableColumnFlags_WidthFixed, px(56));
+    ImGui::TableSetupColumn(tr("Plays"), ImGuiTableColumnFlags_WidthFixed, px(48));
     ImGui::TableHeadersRow();
     ImGuiListClipper clipper;
     clipper.Begin(int(rows.size()));

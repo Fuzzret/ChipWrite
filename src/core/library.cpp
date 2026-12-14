@@ -119,14 +119,14 @@ std::vector<FoundSong> scanFolders(const std::vector<std::string>& folders, cons
             } catch (const std::exception&) {
                 continue;  // a name that is not valid text
             }
-            if (!isMidiFile(path)) continue;
+            if (!isSongFile(path)) continue;
             const auto had = lengths.find(path);
             float seconds = had != lengths.end() ? had->second : 0;
             if (had == lengths.end() && it->file_size(ignored) < 4u << 20) {
                 try {
-                    seconds = float(parseMidi(readFile(path)).duration);
+                    seconds = float(loadSongFile(path).duration);
                 } catch (const std::exception&) {
-                    continue;  // not a MIDI file after all
+                    continue;  // not a song after all
                 }
             }
             found[path] = seconds;

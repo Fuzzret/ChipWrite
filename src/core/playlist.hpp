@@ -37,5 +37,6 @@ private:
 };
 
 bool isMidiFile(const std::string& utf8Path);
+bool isSongFile(const std::string& utf8Path);  // MIDI or a module
 
 }  // namespace cw

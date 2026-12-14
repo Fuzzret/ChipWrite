@@ -11,6 +11,7 @@
 #include "library.hpp"
 #include "pack.hpp"
 #include "player.hpp"
+#include "tune.hpp"
 #include "midiwrite.hpp"
 #include "playlist.hpp"
 #include "presets.hpp"
@@ -706,7 +707,200 @@ static void libraryAndFading() {
     }
 }
 
+// Loudness of a stretch of a module, and how often it crosses upwards.
+static std::pair<double, double> listen(Tune& tune, double seconds) {
+    std::vector<float> buffer(size_t(48000 * seconds) * 2);
+    tune.render(buffer.data(), int(buffer.size() / 2), 1);
+    double sum = 0, mean = 0;
+    for (size_t i = 0; i < buffer.size(); i += 2) mean += buffer[i] + buffer[i + 1];
+    mean /= double(buffer.size() / 2);
+    int crossings = 0;
+    bool above = false;
+    for (size_t i = 0; i < buffer.size(); i += 2) {
+        const double v = buffer[i] + buffer[i + 1] - mean;
+        sum += v * v;
+        if (!above && v > 0.02) { above = true; ++crossings; }
+        if (above && v < -0.02) above = false;
+    }
+    return {std::sqrt(sum / double(buffer.size() / 2)), crossings / seconds};
+}
+
+static void be16(std::vector<uint8_t>& d, int v) { d.push_back(uint8_t(v >> 8)); d.push_back(uint8_t(v)); }
+static void le16(std::vector<uint8_t>& d, int v) { d.push_back(uint8_t(v)); d.push_back(uint8_t(v >> 8)); }
+static void le32(std::vector<uint8_t>& d, int v) { le16(d, v); le16(d, v >> 16); }
+
+// One 64-row pattern, one looping square wave of 32 samples, note C-2 (428).
+static std::vector<uint8_t> tinyMod() {
+    std::vector<uint8_t> d(20, 0);
+    for (int i = 0; i < 31; ++i) {
+        d.insert(d.end(), 22, 0);
+        be16(d, i ? 0 : 16);  // length in words
+        d.push_back(0);
+        d.push_back(i ? 0 : 64);
+        be16(d, 0);
+        be16(d, i ? 1 : 16);
+    }
+    d.push_back(1);
+    d.push_back(0);
+    d.insert(d.end(), 128, 0);
+    for (char c : std::string("M.K.")) d.push_back(uint8_t(c));
+    std::vector<uint8_t> pattern(64 * 4 * 4, 0);
+    pattern[0] = 0x01;  // period 428, instrument 1
+    pattern[1] = 0xAC;
+    pattern[2] = 0x10;
+    d.insert(d.end(), pattern.begin(), pattern.end());
+    for (int i = 0; i < 32; ++i) d.push_back(uint8_t(i < 16 ? 100 : -100));
+    return d;
+}
+
+// The same idea as XM: note 49 (C-4) on a looping 32-sample square.
+static std::vector<uint8_t> tinyXm() {
+    std::vector<uint8_t> d;
+    for (char c : std::string("Extended Module: tiny")) d.push_back(uint8_t(c));
+    d.resize(37, ' ');
+    d.push_back(0x1A);
+    d.resize(58, ' ');
+    le16(d, 0x0104);
+    le32(d, 276);
+    for (int v : {1, 0, 2, 1, 1, 1, 6, 125}) le16(d, v);  // length, restart, channels...
+    d.resize(60 + 276, 0);
+    le32(d, 9);
+    d.push_back(0);
+    le16(d, 32);
+    le16(d, 3 + 2 * 32 - 1);  // packed size
+    d.insert(d.end(), {0x83, 49, 1, 0x80});
+    for (int i = 0; i < 2 * 32 - 2; ++i) d.push_back(0x80);
+    const size_t start = d.size();
+    le32(d, 263);
+    d.resize(start + 27, 0);
+    le16(d, 1);
+    le32(d, 40);
+    d.resize(start + 263, 0);
+    le32(d, 32);
+    le32(d, 0);
+    le32(d, 32);
+    d.insert(d.end(), {64, 0, 1, 128, 0, 0});
+    d.resize(d.size() + 22, 0);
+    int last = 0;
+    for (int i = 0; i < 32; ++i) {
+        const int v = i < 16 ? 100 : -100;
+        d.push_back(uint8_t(v - last));
+        last = v;
+    }
+    return d;
+}
+
+// A 6502 program: init starts a 440 Hz square on pulse 1, play does nothing.
+static std::vector<uint8_t> tinyNsf() {
+    std::vector<uint8_t> d(0x80, 0);
+    const char magic[] = {'N', 'E', 'S', 'M', 0x1A, 1, 3, 2};
+    std::copy(magic, magic + 8, d.begin());
+    d[9] = 0x80;   // load 0x8000
+    d[11] = 0x80;  // init 0x8000
+    const int count = 253;  // 1789773 / (16 * (count + 1)) = 440 Hz
+    std::vector<uint8_t> code;
+    auto store = [&](int value, int at) {
+        code.insert(code.end(), {0xA9, uint8_t(value), 0x8D, uint8_t(at), uint8_t(at >> 8)});
+    };
+    store(0x01, 0x4015);
+    store(0xBF, 0x4000);  // half duty, constant volume 15
+    store(0x08, 0x4001);
+    store(count, 0x4002);
+    code.insert(code.end(), {0x20, 0x00, 0x00, 0x60});  // JSR (patched), RTS
+    const size_t call = code.size() - 3;
+    const int sub = 0x8000 + int(code.size());
+    // A loop with arithmetic: X = 8 - 8, so the high timer byte written is 0.
+    code.insert(code.end(), {0xA2, 0x08, 0xCA, 0xD0, 0xFD, 0x8A, 0x09, 0x08, 0x8D, 0x03, 0x40, 0x60});
+    code[call] = uint8_t(sub);
+    code[call + 1] = uint8_t(sub >> 8);
+    d[13] = 0x80;
+    d[12] = uint8_t(call + 2);  // play: the RTS
+    d.insert(d.end(), code.begin(), code.end());
+    return d;
+}
+
+// A Game Boy program doing the same on square 2.
+static std::vector<uint8_t> tinyGbs() {
+    std::vector<uint8_t> d(0x70, 0);
+    const char magic[] = {'G', 'B', 'S', 1, 1, 1};
+    std::copy(magic, magic + 6, d.begin());
+    d[7] = 0x04;   // load 0x400
+    d[9] = 0x04;   // init 0x400
+    d[13] = 0xE0;  // stack 0xE000
+    std::vector<uint8_t> code;
+    auto store = [&](int value, int reg) { code.insert(code.end(), {0x3E, uint8_t(value), 0xE0, uint8_t(reg)}); };
+    store(0x80, 0x16);
+    store(0xF0, 0x17);
+    const int f = 2048 - 298;  // 131072 / 298 = 440 Hz
+    store(f & 255, 0x18);
+    // B = 3; A = 0; three times A += 2; A -= 6 (zero); A |= 0x80 | high bits.
+    code.insert(code.end(), {0x06, 0x03, 0xAF, 0xC6, 0x02, 0x05, 0x20, 0xFB, 0xD6, 0x06,
+                             0xF6, uint8_t(0x80 | f >> 8), 0xE0, 0x19, 0xC9});
+    d[10] = uint8_t(code.size() - 1);  // play: the RET
+    d[11] = 0x04;
+    d.insert(d.end(), code.begin(), code.end());
+    return d;
+}
+
+static void modules() {
+    struct Case { std::vector<uint8_t> data; const char* format; double hz; };
+    // MOD: 8287 Hz class clock / 32 samples; XM C-4: 8363 / 32.
+    for (const Case& c : {Case{tinyMod(), "MOD", 261.3}, Case{tinyXm(), "XM", 261.3},
+                          Case{tinyNsf(), "NSF", 440}, Case{tinyGbs(), "GBS", 440}}) {
+        const auto module = parseModule(c.data);
+        CHECK(module && module->format == c.format);
+        if (!module) continue;
+        const auto tune = module->open(48000, module->firstTrack);
+        tune->setCapture(true);
+        const auto [loud, hz] = listen(*tune, 0.5);
+        CHECK(loud > 0.02);
+        CHECK(std::abs(hz - c.hz) < c.hz * 0.03);
+        std::vector<float> trace;
+        bool traced = false;
+        for (int ch = 0; ch < tune->channels(); ++ch) traced |= tune->trace(ch, 900, trace);
+        CHECK(traced);
+        for (int ch = 0; ch < tune->channels(); ++ch) tune->setMute(ch, true);
+        CHECK(listen(*tune, 0.1).first < 1e-6);
+
+        // Through the player: seeking both ways, ending, and damaged copies.
+        Player player;
+        player.load(std::make_shared<const Song>(trackOf(module, module->firstTrack)));
+        CHECK(player.tune() && player.duration() > 1);
+        player.play();
+        CHECK(rms(player, 0.5) > 0.01);
+        player.seek(2);
+        player.seek(1);
+        CHECK(std::abs(player.position() - 1) < 1e-9 && rms(player, 0.2) > 0.01);
+        player.seek(player.duration() - 0.1);
+        rms(player, 0.5);
+        CHECK(!player.playing() && player.finished());
+        for (size_t length = 0; length < c.data.size(); length += 7) {
+            std::vector<uint8_t> cut(c.data.begin(), c.data.begin() + length);
+            try {
+                if (const auto m = parseModule(cut)) listen(*m->open(8000, 0), 0.05);
+            } catch (const std::runtime_error&) {
+            }
+        }
+    }
+    CHECK(!parseModule(std::vector<uint8_t>(2000, 7)));
+    // Random damage must not crash the readers or players.
+    uint32_t random = 12345;
+    for (const auto& data : {tinyMod(), tinyXm(), tinyNsf(), tinyGbs()})
+        for (int round = 0; round < 200; ++round) {
+            std::vector<uint8_t> bad = data;
+            for (int k = 0; k < 8; ++k) {
+                random = random * 1664525 + 1013904223;
+                bad[(random >> 8) % bad.size()] ^= uint8_t(random);
+            }
+            try {
+                if (const auto m = parseModule(bad)) listen(*m->open(8000, 0), 0.02);
+            } catch (const std::exception&) {
+            }
+        }
+}
+
 int main() {
+    modules();
     libraryAndFading();
     instruments();
     composing();

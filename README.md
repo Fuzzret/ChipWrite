@@ -77,6 +77,8 @@ makes the same zips locally.
 - Song editor in the piano roll: start a new song or change one; copy and paste, velocity,
   instruments, tempo, loop sections, undo and Save as MIDI
 - Recording from a MIDI keyboard
+- Plays tracker modules (MOD, XM) and NES and Game Boy rips (NSF, GBS)
+- Interface in English or Japanese
 - Music library with search, favourites and play counts; gapless playback or crossfade
 - Visualizer: falling notes, a scope per channel or a spectrum, full screen (F11), and video
   export with a title, a background picture and phone-shaped sizes

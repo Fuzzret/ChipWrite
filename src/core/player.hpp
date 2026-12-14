@@ -7,6 +7,7 @@
 #include "encode.hpp"
 #include "midi.hpp"
 #include "synth.hpp"
+#include "tune.hpp"
 #include "visual.hpp"
 
 namespace cw {
@@ -35,7 +36,17 @@ public:
     double loopFrom = 0, loopTo = 0;  // repeats this section while loopTo > loopFrom
     Synth synth;
 
+    // The module being played, or null for MIDI. Its channels are muted and
+    // soloed through `synth`.
+    const Tune* tune() const { return tune_.get(); }
+    void setCapture(bool on);  // for oscilloscopes, either kind of song
+    bool trace(int channel, int count, std::vector<float>& out) const;
+
 private:
+    void renderTune(float* stereo, int frames);
+    std::shared_ptr<Tune> tune_;
+    Equalizer equalizer_;
+    bool capture_ = false;
     void dispatch(const Event& e);
 
     std::shared_ptr<const Song> song_;

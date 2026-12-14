@@ -106,11 +106,11 @@ void shortcuts(App& app) {
 void transport(App& app) {
     auto& p = app.player;
     const bool loaded = p.song() != nullptr;
-    if (ImGui::Button("Open")) showDialog(app, Pick::Open);
+    if (ImGui::Button(tr("Open"))) showDialog(app, Pick::Open);
     ImGui::SameLine(0, px(2));
     if (ImGui::ArrowButton("recent", ImGuiDir_Down)) ImGui::OpenPopup("recentFiles");
     if (ImGui::BeginPopup("recentFiles")) {
-        if (app.config.recent.empty()) ImGui::TextDisabled("No recent files");
+        if (app.config.recent.empty()) ImGui::TextDisabled(tr("No recent files"));
         for (size_t i = 0; i < app.config.recent.size(); ++i) {
             const std::string path = app.config.recent[i];
             ImGui::PushID(int(i));
@@ -127,16 +127,16 @@ void transport(App& app) {
     ImGui::EndDisabled();
     ImGui::BeginDisabled(!loaded);
     ImGui::SameLine();
-    if (ImGui::Button(p.playing() ? "Restart" : "Play", ImVec2(px(60), 0))) {
+    if (ImGui::Button(p.playing() ? tr("Restart") : tr("Play"), ImVec2(px(60), 0))) {
         if (p.playing()) p.seek(0);
         p.play();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Pause")) {
+    if (ImGui::Button(tr("Pause"))) {
         if (p.playing()) p.pause(); else p.play();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Stop")) p.stop();
+    if (ImGui::Button(tr("Stop"))) p.stop();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(app.playlist.empty());
@@ -147,20 +147,20 @@ void transport(App& app) {
     ImGui::SetNextItemWidth(px(80));
     if (ImGui::SliderFloat("##tempo", &tempo, 0.25f, 4, "%.2fx", ImGuiSliderFlags_Logarithmic)) p.speed = tempo;
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) p.speed = 1;
-    ImGui::SetItemTooltip("Tempo. Right-click for normal speed.");
+    ImGui::SetItemTooltip(tr("Tempo. Right-click for normal speed."));
     ImGui::SameLine();
-    ImGui::Checkbox("Loop", &p.loop);
+    ImGui::Checkbox(tr("Loop"), &p.loop);
     ImGui::SameLine();
     ImGui::BeginDisabled(!loaded || app.working);
-    if (ImGui::Button("Export...")) ImGui::OpenPopup("exportMenu");
+    if (ImGui::Button(tr("Export..."))) ImGui::OpenPopup("exportMenu");
     ImGui::SameLine();
     ImGui::BeginDisabled(!cw::videoSupported());
-    if (ImGui::Button("Video...")) app.openVisuals = true;
+    if (ImGui::Button(tr("Video..."))) app.openVisuals = true;
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     if (ImGui::BeginPopup("exportMenu")) {
-        if (ImGui::Selectable("The song as one file...")) showDialog(app, Pick::Export);
-        ImGui::SeparatorText("Stems: one file per channel");
+        if (ImGui::Selectable(tr("The song as one file..."))) showDialog(app, Pick::Export);
+        ImGui::SeparatorText(tr("Stems: one file per channel"));
         const auto& formats = cw::exportFormats();
         for (int i = 0; i < int(formats.size()); ++i)
             if (ImGui::Selectable(formats[i].name)) {
@@ -170,11 +170,11 @@ void transport(App& app) {
         ImGui::EndPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Settings")) app.showSettings = !app.showSettings;
+    if (ImGui::Button(tr("Settings"))) app.showSettings = !app.showSettings;
     ImGui::SameLine();
-    if (ImGui::Button("Help")) app.showHelp = !app.showHelp;
+    if (ImGui::Button(tr("Help"))) app.showHelp = !app.showHelp;
     ImGui::SameLine();
-    if (ImGui::Button("Mini")) app.deferred.push_back([&app] { setMini(app, true); });
+    if (ImGui::Button(tr("Mini"))) app.deferred.push_back([&app] { setMini(app, true); });
 
     float position = float(p.position());
     const float length = float(std::max(p.duration(), 0.001));
@@ -193,18 +193,21 @@ void transport(App& app) {
             bpm = t.bpm;
         }
     static const char* const kSystems[] = {"GM", "GM2", "GS", "SC-88", "XG"};
-    ImGui::Text("Tempo %.1f BPM   TB %d   %s   %s", bpm, p.song() ? p.song()->timeBase : 0,
-                kSystems[int(p.synth.system())],
-                p.synth.sccMode() ? "SCC MODE 1" : cw::engineName(p.synth.settings().engine));
+    if (p.tune())
+        ImGui::Text("%s", p.song()->module->format.c_str());
+    else
+        ImGui::Text("Tempo %.1f BPM   TB %d   %s   %s", bpm, p.song() ? p.song()->timeBase : 0,
+                    kSystems[int(p.synth.system())],
+                    p.synth.sccMode() ? "SCC MODE 1" : cw::engineName(p.synth.settings().engine));
     ImGui::SameLine();
-    ImGui::Text("   Key");
+    ImGui::Text(tr("   Key"));
     ImGui::SameLine();
     cw::Settings sound = p.synth.settings();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(px(2), 0));
     ImGui::SetNextItemWidth(px(80));
     bool moved = ImGui::SliderInt("##key", &sound.transpose, -12, 12, "%+d");
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { sound.transpose = 0; moved = true; }
-    ImGui::SetItemTooltip("Transpose in semitones. Right-click to reset.");
+    ImGui::SetItemTooltip(tr("Transpose in semitones. Right-click to reset."));
     ImGui::PopStyleVar();
     if (moved) p.synth.setSettings(sound);
     if (p.song() && !p.song()->title.empty()) {
@@ -215,7 +218,7 @@ void transport(App& app) {
     if (app.working) {
         ImGui::ProgressBar(app.progress, ImVec2(px(-80), 0));
         ImGui::SameLine();
-        if (ImGui::Button("Cancel")) app.cancel = true;
+        if (ImGui::Button(tr("Cancel"))) app.cancel = true;
     }
 }
 
@@ -269,40 +272,91 @@ void waveCell(const cw::Synth& synth, int channel, const cw::Theme& t) {
 
 const char* const kChannelEngines[] = {"Auto", "SCC", "FM", "Analog", "Phase", "Pluck", "Organ"};
 
+// The channels of a module, which has no MIDI instruments to show.
+void moduleTab(App& app) {
+    auto& synth = app.player.synth;
+    const cw::Tune& tune = *app.player.tune();
+    const cw::Song& song = *app.player.song();
+    const cw::Module& module = *song.module;
+    const cw::Theme t = app.theme();
+    ImGui::Text("%s   %s%s%s", module.format.c_str(), module.title.c_str(), module.author.empty() ? "" : tr("  by "),
+                module.author.c_str());
+    if (module.tracks > 1) {
+        ImGui::BeginDisabled(song.track <= 0);
+        if (ImGui::ArrowButton("previous", ImGuiDir_Left))
+            app.deferred.push_back([&app, n = song.track - 1] { selectTrack(app, n); });
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::Text(tr("Track %d of %d"), song.track + 1, module.tracks);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(song.track + 1 >= module.tracks);
+        if (ImGui::ArrowButton("next", ImGuiDir_Right))
+            app.deferred.push_back([&app, n = song.track + 1] { selectTrack(app, n); });
+        ImGui::EndDisabled();
+    }
+    if (!ImGui::BeginTable("module", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY))
+        return;
+    ImGui::TableSetupColumn(tr("Mute"));
+    ImGui::TableSetupColumn(tr("Solo"));
+    ImGui::TableSetupColumn(tr("Channel"), ImGuiTableColumnFlags_WidthFixed, px(125));
+    ImGui::TableSetupColumn(tr("Level"), ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableHeadersRow();
+    for (int c = 0; c < tune.channels(); ++c) {
+        ImGui::PushID(c);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        bool mute = synth.muted(c);
+        if (ImGui::Checkbox("##m", &mute)) synth.setMute(c, mute);
+        ImGui::TableNextColumn();
+        bool solo = synth.soloed(c);
+        if (ImGui::Checkbox("##s", &solo)) synth.setSolo(c, solo);
+        ImGui::TableNextColumn();
+        ImGui::TextColored(shade(cw::channelColor(c, t)), "%s", tune.channelName(c).c_str());
+        ImGui::TableNextColumn();
+        ImGui::ProgressBar(std::min(1.0f, tune.meter(c)), ImVec2(-1, ImGui::GetTextLineHeight()), "");
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+
 void channelTab(App& app) {
+    if (app.player.tune()) {
+        moduleTab(app);
+        return;
+    }
     auto& synth = app.player.synth;
     const cw::Theme t = app.theme();
     const bool fm = synth.settings().engine == cw::Engine::Fm && !synth.sccMode();
     if (fm) app.port = 0;
-    ImGui::RadioButton("Port A", &app.port, 0);
+    ImGui::RadioButton(tr("Port A"), &app.port, 0);
     ImGui::SameLine();
     ImGui::BeginDisabled(fm);
-    ImGui::RadioButton("Port B", &app.port, 1);
+    ImGui::RadioButton(tr("Port B"), &app.port, 1);
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Mute all"))
+    if (ImGui::Button(tr("Mute all")))
         for (int i = 0; i < cw::kChannels; ++i) { synth.setMute(i, true); synth.setSolo(i, false); }
     ImGui::SameLine();
-    if (ImGui::Button("Unmute all"))
+    if (ImGui::Button(tr("Unmute all")))
         for (int i = 0; i < cw::kChannels; ++i) { synth.setMute(i, false); synth.setSolo(i, false); }
     ImGui::SameLine();
-    if (ImGui::Button("All engines auto"))
+    if (ImGui::Button(tr("All engines auto")))
         for (int i = 0; i < cw::kChannels; ++i) synth.setChannelEngine(i, -1);
     ImGui::SameLine();
-    ImGui::Text("   Voices %d/%d", synth.activeVoices(), fm ? cw::kFmVoices + 5 : cw::kVoices);
+    ImGui::Text(tr("   Voices %d/%d"), synth.activeVoices(), fm ? cw::kFmVoices + 5 : cw::kVoices);
 
     const bool waves = app.config.waveforms;
     if (!ImGui::BeginTable("channels", waves ? 9 : 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
         return;
     ImGui::TableSetupColumn("Ch");
-    ImGui::TableSetupColumn("Mute");
-    ImGui::TableSetupColumn("Solo");
-    ImGui::TableSetupColumn("Instrument", ImGuiTableColumnFlags_WidthFixed, px(125));
-    ImGui::TableSetupColumn("Engine", ImGuiTableColumnFlags_WidthFixed, px(64));
-    ImGui::TableSetupColumn("Vol");
-    ImGui::TableSetupColumn("Level", ImGuiTableColumnFlags_WidthFixed, px(80));
-    if (waves) ImGui::TableSetupColumn("Wave", ImGuiTableColumnFlags_WidthFixed, px(56));
-    ImGui::TableSetupColumn("Keys", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn(tr("Mute"));
+    ImGui::TableSetupColumn(tr("Solo"));
+    ImGui::TableSetupColumn(tr("Instrument"), ImGuiTableColumnFlags_WidthFixed, px(125));
+    ImGui::TableSetupColumn(tr("Engine"), ImGuiTableColumnFlags_WidthFixed, px(64));
+    ImGui::TableSetupColumn(tr("Vol"));
+    ImGui::TableSetupColumn(tr("Level"), ImGuiTableColumnFlags_WidthFixed, px(80));
+    if (waves) ImGui::TableSetupColumn(tr("Wave"), ImGuiTableColumnFlags_WidthFixed, px(56));
+    ImGui::TableSetupColumn(tr("Keys"), ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableHeadersRow();
     for (int i = 0; i < 16; ++i) {
         const int ch = app.port * 16 + i;
@@ -325,11 +379,11 @@ void channelTab(App& app) {
         if (ImGui::Checkbox("##s", &solo)) synth.setSolo(ch, solo);
         ImGui::TableNextColumn();
         if (synth.sccMode())
-            ImGui::Text("Wave %02X%s", c.program, synth.userWaveDefined(c.program) ? "" : " (unset)");
+            ImGui::Text("Wave %02X%s", c.program, synth.userWaveDefined(c.program) ? "" : tr(" (unset)"));
         else if (const cw::Preset* preset = synth.preset(ch))
             ImGui::TextUnformatted(cw::toUtf8(preset->name).c_str());
         else
-            ImGui::TextUnformatted(c.drums ? "Drum kit" : cw::programName(c.program));
+            ImGui::TextUnformatted(c.drums ? tr("Drum kit") : cw::programName(c.program));
         ImGui::TableNextColumn();
         ImGui::BeginDisabled(c.drums || synth.sccMode());
         ImGui::SetNextItemWidth(-1);
@@ -358,23 +412,23 @@ void channelTab(App& app) {
 
 void playlistTab(App& app) {
     auto& list = app.playlist;
-    if (ImGui::Button("Add files...")) showDialog(app, Pick::AddFiles);
+    if (ImGui::Button(tr("Add files..."))) showDialog(app, Pick::AddFiles);
     ImGui::SameLine();
-    if (ImGui::Button("Add folder...")) showDialog(app, Pick::AddFolder);
+    if (ImGui::Button(tr("Add folder..."))) showDialog(app, Pick::AddFolder);
     ImGui::SameLine();
-    if (ImGui::Button("Clear")) list.clear();
+    if (ImGui::Button(tr("Clear"))) list.clear();
     ImGui::SameLine();
-    ImGui::Checkbox("Shuffle", &list.shuffle);
+    ImGui::Checkbox(tr("Shuffle"), &list.shuffle);
     ImGui::SameLine();
     ImGui::SetNextItemWidth(px(100));
     int repeat = int(list.repeat);
-    if (ImGui::Combo("##repeat", &repeat, "Play once\0Repeat all\0Repeat one\0")) list.repeat = cw::Repeat(repeat);
+    if (ImGui::Combo("##repeat", &repeat, tr("Play once\0Repeat all\0Repeat one\0"))) list.repeat = cw::Repeat(repeat);
     ImGui::SameLine();
     double& between = app.config.between;
     int mode = between < 0 ? 0 : between == 0 ? 1 : 2;
     ImGui::SetNextItemWidth(px(100));
-    if (ImGui::Combo("##between", &mode, "Pause\0Gapless\0Crossfade\0")) between = mode == 0 ? -1 : mode == 1 ? 0 : 4;
-    ImGui::SetItemTooltip("What happens between one song and the next");
+    if (ImGui::Combo("##between", &mode, tr("Pause\0Gapless\0Crossfade\0"))) between = mode == 0 ? -1 : mode == 1 ? 0 : 4;
+    ImGui::SetItemTooltip(tr("What happens between one song and the next"));
     if (mode == 2) {
         int seconds = int(between);
         ImGui::SameLine();
@@ -393,12 +447,12 @@ void playlistTab(App& app) {
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(list.empty() || app.working);
-    if (ImGui::Button("Convert all...")) showDialog(app, Pick::ConvertFolder);
+    if (ImGui::Button(tr("Convert all..."))) showDialog(app, Pick::ConvertFolder);
     ImGui::EndDisabled();
-    ImGui::SetItemTooltip("Converts every song with the current sound settings into a folder you choose");
+    ImGui::SetItemTooltip(tr("Converts every song with the current sound settings into a folder you choose"));
 
     if (list.empty()) {
-        ImGui::TextDisabled("Empty. Add files or a folder, or drop them on the window.");
+        ImGui::TextDisabled(tr("Empty. Add files or a folder, or drop them on the window."));
         return;
     }
     ImGui::BeginChild("songs");
@@ -443,9 +497,9 @@ void sizeDialog(float& sizedFor, float height) {
 void helpWindow(App& app) {
     if (!app.showHelp) return;
     sizeDialog(app.helpScale, 420);
-    if (ImGui::Begin("Help", &app.showHelp, ImGuiWindowFlags_NoCollapse)) {
+    if (ImGui::Begin(tr("Help"), &app.showHelp, ImGuiWindowFlags_NoCollapse)) {
         ImGui::TextWrapped(
-            "Drop MIDI files, folders, an .sf2 SoundFont or a .cwpack instrument pack on the window.\n\n"
+            tr("Drop MIDI files, folders, an .sf2 SoundFont or a .cwpack instrument pack on the window.\n\n"
             "Keyboard\n"
             "  Space            play or pause\n"
             "  Left / Right     back or forward 5 seconds\n"
@@ -467,74 +521,74 @@ void helpWindow(App& app) {
             "  Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste at the play line\n"
             "  drag in the strip below to set how hard notes are played\n"
             "  Shift+wheel scrolls up and down\n\n"
-            "If audio crackles, choose a larger audio buffer in Settings.");
+            "If audio crackles, choose a larger audio buffer in Settings."));
         ImGui::Separator();
-        ImGui::TextWrapped("ChipWrite " CHIPWRITE_VERSION " - an SCC-style MIDI player. Window and audio by SDL, "
-                           "interface by Dear ImGui.");
+        ImGui::TextWrapped((std::string("ChipWrite ") + CHIPWRITE_VERSION + tr(" - an SCC-style MIDI player. Window and audio by SDL, "
+                           "interface by Dear ImGui.")).c_str());
         ImGui::BeginDisabled(app.checking);
-        if (ImGui::Button("Check for updates")) app.deferred.push_back([&app] { checkForUpdates(app, true); });
+        if (ImGui::Button(tr("Check for updates"))) app.deferred.push_back([&app] { checkForUpdates(app, true); });
         ImGui::EndDisabled();
-        ImGui::Checkbox("Check when the program starts", &app.config.checkUpdates);
+        ImGui::Checkbox(tr("Check when the program starts"), &app.config.checkUpdates);
     }
     ImGui::End();
 }
 
 void soundSettings(App& app, cw::Settings& s, bool& changed) {
     int engine = int(s.engine), set = int(s.instruments), drums = int(s.drums);
-    if (ImGui::Combo("Sound engine", &engine,
-                     "SCC wavetable\0FM (2 operator)\0Analog (subtractive)\0Phase distortion\0Plucked string\0"
-                     "Additive organ\0")) {
+    if (ImGui::Combo(tr("Sound engine"), &engine,
+                     tr("SCC wavetable\0FM (2 operator)\0Analog (subtractive)\0Phase distortion\0Plucked string\0"
+                     "Additive organ\0"))) {
         s.engine = cw::Engine(engine);
         changed = true;
     }
     ImGui::BeginDisabled(engine != 0);
-    if (ImGui::Combo("Instrument set", &set,
-                     "Full wavetable\0Pulse\0Bare chip\0Famicom / NES\0Commodore Amiga\0Super Nintendo\0"
+    if (ImGui::Combo(tr("Instrument set"), &set,
+                     tr("Full wavetable\0Pulse\0Bare chip\0Famicom / NES\0Commodore Amiga\0Super Nintendo\0"
                      "Sega Genesis\0Game Boy\0Game Boy Advance\0Commander X16\0SoundFont (.sf2)\0Triangle\0"
-                     "Your drawn wave\0")) {
+                     "Your drawn wave\0"))) {
         s.instruments = cw::InstrumentSet(set);
         if (set >= 3 && set <= 9) s.drums = cw::DrumSet(set - 1);  // matching kit
         else if (drums >= 2) s.drums = cw::DrumSet::Standard;
         changed = true;
     }
     ImGui::EndDisabled();
-    if (ImGui::Button("Load SoundFont...")) showDialog(app, Pick::SoundFont);
+    if (ImGui::Button(tr("Load SoundFont..."))) showDialog(app, Pick::SoundFont);
     ImGui::SameLine();
     const auto& font = app.player.synth.soundFont();
-    ImGui::TextUnformatted(font ? cw::toUtf8(font->name.empty() ? "loaded" : font->name).c_str() : "none loaded");
+    ImGui::TextUnformatted(font ? cw::toUtf8(font->name.empty() ? tr("loaded") : font->name).c_str() : tr("none loaded"));
     int kit = int(s.drums);
-    if (ImGui::Combo("Drum set", &kit,
-                     "Standard\0Noise only\0Famicom / NES\0Commodore Amiga\0Super Nintendo\0Sega Genesis\0"
-                     "Game Boy\0Game Boy Advance\0Commander X16\0")) {
+    if (ImGui::Combo(tr("Drum set"), &kit,
+                     tr("Standard\0Noise only\0Famicom / NES\0Commodore Amiga\0Super Nintendo\0Sega Genesis\0"
+                     "Game Boy\0Game Boy Advance\0Commander X16\0"))) {
         s.drums = cw::DrumSet(kit);
         changed = true;
     }
-    changed |= ImGui::SliderFloat("Detune (cents)", &s.detuneCents, 0, 20, "%.0f");
-    changed |= ImGui::Checkbox("Envelopes", &s.envelopes);
-    changed |= ImGui::Checkbox("Mono output", &s.mono);
+    changed |= ImGui::SliderFloat(tr("Detune (cents)"), &s.detuneCents, 0, 20, "%.0f");
+    changed |= ImGui::Checkbox(tr("Envelopes"), &s.envelopes);
+    changed |= ImGui::Checkbox(tr("Mono output"), &s.mono);
     bool filter = s.lowpassHz > 0;
-    if (ImGui::Checkbox("Low-pass filter", &filter)) { s.lowpassHz = filter ? 8000.0f : 0.0f; changed = true; }
+    if (ImGui::Checkbox(tr("Low-pass filter"), &filter)) { s.lowpassHz = filter ? 8000.0f : 0.0f; changed = true; }
     if (filter)
-        changed |= ImGui::SliderFloat("Cut-off (Hz)", &s.lowpassHz, 100, app.player.synth.sampleRate() / 2.0f, "%.0f",
+        changed |= ImGui::SliderFloat(tr("Cut-off (Hz)"), &s.lowpassHz, 100, app.player.synth.sampleRate() / 2.0f, "%.0f",
                                       ImGuiSliderFlags_Logarithmic);
-    ImGui::SeparatorText("Effects");
-    changed |= ImGui::SliderFloat("Reverb", &s.reverb, 0, 2, "%.2f");
-    changed |= ImGui::SliderFloat("Chorus", &s.chorus, 0, 2, "%.2f");
-    ImGui::TextDisabled("These scale the amounts set in the MIDI file.");
+    ImGui::SeparatorText(tr("Effects"));
+    changed |= ImGui::SliderFloat(tr("Reverb"), &s.reverb, 0, 2, "%.2f");
+    changed |= ImGui::SliderFloat(tr("Chorus"), &s.chorus, 0, 2, "%.2f");
+    ImGui::TextDisabled(tr("These scale the amounts set in the MIDI file."));
 }
 
 void engineSettings(cw::Settings& s, bool& changed) {
     cw::EngineParams& p = s.params;
     ImGui::SeparatorText("Analog");
-    changed |= ImGui::SliderFloat("Filter cut-off", &p.cutoff, 0.25f, 4, "%.2fx", ImGuiSliderFlags_Logarithmic);
-    changed |= ImGui::SliderFloat("Resonance", &p.resonance, 0, 1, "%.2f");
-    ImGui::SeparatorText("Plucked string");
-    changed |= ImGui::SliderFloat("Brightness", &p.brightness, 0, 1, "%.2f");
-    changed |= ImGui::SliderFloat("Ring time", &p.ring, 0.25f, 4, "%.2fx", ImGuiSliderFlags_Logarithmic);
-    ImGui::SeparatorText("Phase distortion");
-    changed |= ImGui::SliderFloat("Depth", &p.depth, 0, 1.5f, "%.2f");
-    ImGui::SeparatorText("Additive organ");
-    changed |= ImGui::Checkbox("Use these drawbars for every instrument", &p.customDrawbars);
+    changed |= ImGui::SliderFloat(tr("Filter cut-off"), &p.cutoff, 0.25f, 4, "%.2fx", ImGuiSliderFlags_Logarithmic);
+    changed |= ImGui::SliderFloat(tr("Resonance"), &p.resonance, 0, 1, "%.2f");
+    ImGui::SeparatorText(tr("Plucked string"));
+    changed |= ImGui::SliderFloat(tr("Brightness"), &p.brightness, 0, 1, "%.2f");
+    changed |= ImGui::SliderFloat(tr("Ring time"), &p.ring, 0.25f, 4, "%.2fx", ImGuiSliderFlags_Logarithmic);
+    ImGui::SeparatorText(tr("Phase distortion"));
+    changed |= ImGui::SliderFloat(tr("Depth"), &p.depth, 0, 1.5f, "%.2f");
+    ImGui::SeparatorText(tr("Additive organ"));
+    changed |= ImGui::Checkbox(tr("Use these drawbars for every instrument"), &p.customDrawbars);
     static const char* const kBars[] = {"16'", "5'", "8'", "4'", "2'", "2", "1'", "1.3", "1"};
     ImGui::BeginDisabled(!p.customDrawbars);
     for (int i = 0; i < 9; ++i) {
@@ -551,9 +605,9 @@ void engineSettings(cw::Settings& s, bool& changed) {
 
 void displaySettings(App& app) {
     const cw::Theme current = app.theme();
-    if (ImGui::BeginCombo("Theme", current.name)) {
+    if (ImGui::BeginCombo(tr("Theme"), current.name)) {
         for (int i = 0; i <= cw::kThemeCount; ++i) {
-            const char* name = i < cw::kThemeCount ? cw::builtinTheme(i).name : "Custom";
+            const char* name = i < cw::kThemeCount ? cw::builtinTheme(i).name : tr("Custom");
             if (ImGui::Selectable(name, i == app.config.theme)) {
                 app.config.theme = i;
                 app.restyle = true;
@@ -566,33 +620,33 @@ void displaySettings(App& app) {
         for (int i = 0; i < 6; ++i) {
             const ImVec4 c = shade(app.config.colors[i]);
             float rgb[3] = {c.x, c.y, c.z};
-            if (ImGui::ColorEdit3(kNames[i], rgb, ImGuiColorEditFlags_NoInputs)) {
+            if (ImGui::ColorEdit3(translate(kNames[i], kNames[i]), rgb, ImGuiColorEditFlags_NoInputs)) {
                 app.config.colors[i] = uint32_t(rgb[0] * 255 + 0.5f) << 16 | uint32_t(rgb[1] * 255 + 0.5f) << 8 |
                                        uint32_t(rgb[2] * 255 + 0.5f);
                 app.restyle = true;
             }
         }
-    } else if (ImGui::Button("Copy into Custom")) {
+    } else if (ImGui::Button(tr("Copy into Custom"))) {
         app.config.colors = {current.background, current.panel, current.accent,
                              current.text,       current.meter, current.wave};
         app.config.theme = cw::kThemeCount;
         app.restyle = true;
     }
     ImGui::Separator();
-    ImGui::Checkbox("Show waveforms", &app.config.waveforms);
-    ImGui::SliderInt("Redraws per second", &app.config.frameRate, 10, 60);
+    ImGui::Checkbox(tr("Show waveforms"), &app.config.waveforms);
+    ImGui::SliderInt(tr("Redraws per second"), &app.config.frameRate, 10, 60);
 }
 
 void inputSettings(App& app) {
     const std::string open = app.midi.name();
-    if (ImGui::BeginCombo("MIDI keyboard", open.empty() ? "None" : open.c_str())) {
-        if (ImGui::Selectable("None", open.empty())) app.deferred.push_back([&app] { setMidiDevice(app, ""); });
+    if (ImGui::BeginCombo(tr("MIDI keyboard"), open.empty() ? tr("None") : open.c_str())) {
+        if (ImGui::Selectable(tr("None"), open.empty())) app.deferred.push_back([&app] { setMidiDevice(app, ""); });
         for (const auto& name : cw::MidiInput::devices())
             if (ImGui::Selectable(name.c_str(), name == open))
                 app.deferred.push_back([&app, name] { setMidiDevice(app, name); });
         ImGui::EndCombo();
     }
-    if (ImGui::BeginCombo("Instrument", cw::programName(app.config.liveProgram))) {
+    if (ImGui::BeginCombo(tr("Instrument"), cw::programName(app.config.liveProgram))) {
         for (int i = 0; i < 128; ++i) {
             ImGui::PushID(i);
             if (ImGui::Selectable(cw::programName(i), i == app.config.liveProgram))
@@ -601,7 +655,7 @@ void inputSettings(App& app) {
         }
         ImGui::EndCombo();
     }
-    ImGui::TextWrapped("The keyboard plays over the song, using the sound engine and instrument set you chose.");
+    ImGui::TextWrapped(tr("The keyboard plays over the song, using the sound engine and instrument set you chose."));
     ImGui::Separator();
     bool recording, pending;
     {
@@ -610,36 +664,36 @@ void inputSettings(App& app) {
         pending = !app.recording && !app.take.empty();
     }
     if (recording) {
-        if (ImGui::Button("Stop recording")) app.deferred.push_back([&app] { stopRecording(app); });
+        if (ImGui::Button(tr("Stop recording"))) app.deferred.push_back([&app] { stopRecording(app); });
     } else {
         ImGui::BeginDisabled(open.empty());
-        if (ImGui::Button("Record")) app.deferred.push_back([&app] { startRecording(app); });
+        if (ImGui::Button(tr("Record"))) app.deferred.push_back([&app] { startRecording(app); });
         ImGui::EndDisabled();
     }
     if (pending) {
         ImGui::SameLine();
-        if (ImGui::Button("Save last take...")) showDialog(app, Pick::SaveTake);
+        if (ImGui::Button(tr("Save last take..."))) showDialog(app, Pick::SaveTake);
     }
 }
 
 void audioSettings(App& app, cw::Settings& s, bool& changed) {
-    ImGui::SliderFloat("Playback volume", &app.config.volume, 0, 1, "%.2f");
+    ImGui::SliderFloat(tr("Playback volume"), &app.config.volume, 0, 1, "%.2f");
     static const int rates[] = {44100, 48000, 96000};
     static const int buffers[] = {0, 256, 512, 1024, 2048, 4096};
-    if (ImGui::BeginCombo("Sample rate", std::to_string(app.config.sampleRate).c_str())) {
+    if (ImGui::BeginCombo(tr("Sample rate"), std::to_string(app.config.sampleRate).c_str())) {
         for (int r : rates)
             if (ImGui::Selectable(std::to_string(r).c_str(), r == app.config.sampleRate)) app.config.sampleRate = r;
         ImGui::EndCombo();
     }
-    auto bufferName = [](int n) { return n ? std::to_string(n) + " samples" : std::string("Automatic"); };
-    if (ImGui::BeginCombo("Audio buffer", bufferName(app.config.bufferFrames).c_str())) {
+    auto bufferName = [](int n) { return n ? std::to_string(n) + tr(" samples") : std::string(tr("Automatic")); };
+    if (ImGui::BeginCombo(tr("Audio buffer"), bufferName(app.config.bufferFrames).c_str())) {
         for (int n : buffers)
             if (ImGui::Selectable(bufferName(n).c_str(), n == app.config.bufferFrames)) app.config.bufferFrames = n;
         ImGui::EndCombo();
     }
-    ImGui::TextDisabled("Sample rate and buffer apply at the next start.");
+    ImGui::TextDisabled(tr("Sample rate and buffer apply at the next start."));
     ImGui::Separator();
-    if (ImGui::Button("Restore all settings to defaults")) {
+    if (ImGui::Button(tr("Restore all settings to defaults"))) {
         cw::Config fresh;
         fresh.soundFont = app.config.soundFont;  // files you chose are not settings
         fresh.recent = app.config.recent;
@@ -654,9 +708,9 @@ void audioSettings(App& app, cw::Settings& s, bool& changed) {
 }
 
 void mixSettings(cw::Settings& s, bool& changed) {
-    changed |= ImGui::SliderInt("Transpose", &s.transpose, -12, 12, "%+d semitones");
-    changed |= ImGui::Checkbox("Level out loudness between songs", &s.normalize);
-    ImGui::SeparatorText("Equalizer (dB)");
+    changed |= ImGui::SliderInt(tr("Transpose"), &s.transpose, -12, 12, tr("%+d semitones"));
+    changed |= ImGui::Checkbox(tr("Level out loudness between songs"), &s.normalize);
+    ImGui::SeparatorText(tr("Equalizer (dB)"));
     static const char* const kNames[] = {"80", "250", "1k", "4k", "12k"};
     for (int i = 0; i < cw::kBands; ++i) {
         ImGui::PushID(i);
@@ -667,20 +721,20 @@ void mixSettings(cw::Settings& s, bool& changed) {
         ImGui::EndGroup();
         ImGui::PopID();
     }
-    if (ImGui::Button("Flat")) { s.eq = {}; changed = true; }
+    if (ImGui::Button(tr("Flat"))) { s.eq = {}; changed = true; }
 }
 
 void presetSettings(App& app) {
     const std::string folder = presetFolder(app);
-    ImGui::TextWrapped("A preset keeps the sound: engine, instruments, effects, equalizer, key, tempo and "
-                       "the engine of each channel.");
+    ImGui::TextWrapped(tr("A preset keeps the sound: engine, instruments, effects, equalizer, key, tempo and "
+                       "the engine of each channel."));
     ImGui::SetNextItemWidth(px(220));
-    ImGui::InputTextWithHint("##name", "Preset name", app.presetText, sizeof app.presetText);
+    ImGui::InputTextWithHint("##name", tr("Preset name"), app.presetText, sizeof app.presetText);
     ImGui::SameLine();
     const std::string name = cw::presetName(app.presetText);
     ImGui::BeginDisabled(name.empty());
-    if (ImGui::Button("Save current sound"))
-        app.say(cw::savePreset(folder, name, currentSound(app)) ? "Saved preset " + name : "Could not save the preset");
+    if (ImGui::Button(tr("Save current sound")))
+        app.say(cw::savePreset(folder, name, currentSound(app)) ? tr("Saved preset ") + name : tr("Could not save the preset"));
     ImGui::EndDisabled();
 
     auto& links = app.config.songPresets;
@@ -696,23 +750,23 @@ void presetSettings(App& app) {
     };
     ImGui::Separator();
     const auto names = cw::listPresets(folder);
-    if (names.empty()) ImGui::TextDisabled("No presets yet.");
+    if (names.empty()) ImGui::TextDisabled(tr("No presets yet."));
     for (const auto& preset : names) {
         ImGui::PushID(preset.c_str());
-        if (ImGui::Button("Load")) {
+        if (ImGui::Button(tr("Load"))) {
             cw::SoundPreset sound;
             if (cw::loadPreset(folder, preset, sound)) applySound(app, sound);
         }
         ImGui::SameLine();
         bool forSong = linked == preset;
         ImGui::BeginDisabled(app.songPath.empty());
-        if (ImGui::Checkbox("This song", &forSong)) {
+        if (ImGui::Checkbox(tr("This song"), &forSong)) {
             unlink();
             if (forSong) links.push_back(preset + suffix);
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Delete")) cw::deletePreset(folder, preset);
+        if (ImGui::Button(tr("Delete"))) cw::deletePreset(folder, preset);
         ImGui::SameLine();
         ImGui::TextUnformatted(preset.c_str());
         ImGui::PopID();
@@ -720,46 +774,47 @@ void presetSettings(App& app) {
 }
 
 void systemSettings(App& app) {
-    ImGui::Checkbox("Media keys work from other programs", &app.config.mediaKeys);
-    ImGui::Checkbox("Check for updates at startup", &app.config.checkUpdates);
+    if (ImGui::Combo(tr("Language"), &app.config.language, "Auto\0English\0日本語\0")) setLanguage(app.config.language);
+    ImGui::Checkbox(tr("Media keys work from other programs"), &app.config.mediaKeys);
+    ImGui::Checkbox(tr("Check for updates at startup"), &app.config.checkUpdates);
 #ifdef _WIN32
-    ImGui::SeparatorText("MIDI files");
+    ImGui::SeparatorText(tr("MIDI files"));
     if (!shell::fileTypesRegistered()) {
-        if (ImGui::Button("Add ChipWrite to \"Open with\""))
-            app.say(shell::registerFileTypes() ? "Added to \"Open with\" for MIDI files" : "Could not add it");
+        if (ImGui::Button(tr("Add ChipWrite to \"Open with\"")))
+            app.say(shell::registerFileTypes() ? tr("Added to \"Open with\" for MIDI files") : tr("Could not add it"));
     } else {
-        if (ImGui::Button("Remove from \"Open with\"")) {
+        if (ImGui::Button(tr("Remove from \"Open with\""))) {
             shell::unregisterFileTypes();
-            app.say("Removed from \"Open with\"");
+            app.say(tr("Removed from \"Open with\""));
         }
         ImGui::SameLine();
-        if (ImGui::Button("Choose default apps...")) shell::openDefaultApps();
+        if (ImGui::Button(tr("Choose default apps..."))) shell::openDefaultApps();
     }
-    ImGui::TextWrapped("Windows lets only you pick the default app. After adding, right-click a MIDI file, "
-                       "choose Open with, then Always. Add again if you move the program.");
+    ImGui::TextWrapped(tr("Windows lets only you pick the default app. After adding, right-click a MIDI file, "
+                       "choose Open with, then Always. Add again if you move the program."));
 #endif
 }
 
 // Asks before edited notes are thrown away.
 void discardDialog(App& app) {
     if (!app.afterDiscard) return;
-    if (!ImGui::IsPopupOpen("Unsaved notes")) ImGui::OpenPopup("Unsaved notes");
-    if (!ImGui::BeginPopupModal("Unsaved notes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::TextUnformatted("The notes you edited have not been saved.");
-    if (ImGui::Button("Save as...")) {
+    if (!ImGui::IsPopupOpen(tr("Unsaved notes"))) ImGui::OpenPopup(tr("Unsaved notes"));
+    if (!ImGui::BeginPopupModal(tr("Unsaved notes"), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::TextUnformatted(tr("The notes you edited have not been saved."));
+    if (ImGui::Button(tr("Save as..."))) {
         showDialog(app, Pick::SaveSong);
         app.afterDiscard = nullptr;
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Discard")) {
+    if (ImGui::Button(tr("Discard"))) {
         app.dirty = false;
         app.deferred.push_back(std::move(app.afterDiscard));
         app.afterDiscard = nullptr;
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel")) {
+    if (ImGui::Button(tr("Cancel"))) {
         app.afterDiscard = nullptr;
         ImGui::CloseCurrentPopup();
     }
@@ -768,11 +823,11 @@ void discardDialog(App& app) {
 
 void miniPlayer(App& app) {
     auto& p = app.player;
-    const std::string title = app.songPath.empty() ? "No song" : baseName(app.songPath);
+    const std::string title = app.songPath.empty() ? tr("No song") : baseName(app.songPath);
     ImGui::TextUnformatted(title.c_str());
     if (ImGui::Button("|<")) app.deferred.push_back([&app] { skip(app, -1); });
     ImGui::SameLine();
-    if (ImGui::Button(p.playing() ? "Pause" : "Play", ImVec2(px(60), 0))) {
+    if (ImGui::Button(p.playing() ? tr("Pause") : tr("Play"), ImVec2(px(60), 0))) {
         if (p.playing()) p.pause();
         else if (p.song()) p.play();
         else app.deferred.push_back([&app] { skip(app, 1); });
@@ -781,11 +836,11 @@ void miniPlayer(App& app) {
     if (ImGui::Button(">|")) app.deferred.push_back([&app] { skip(app, 1); });
     ImGui::SameLine();
     ImGui::SetNextItemWidth(px(110));
-    ImGui::SliderFloat("##volume", &app.config.volume, 0, 1, "vol %.2f");
+    ImGui::SliderFloat("##volume", &app.config.volume, 0, 1, tr("vol %.2f"));
     ImGui::SameLine();
     ImGui::Text("%s / %s", clockText(p.position()).c_str(), clockText(p.duration()).c_str());
     ImGui::SameLine();
-    if (ImGui::Button("Full")) app.deferred.push_back([&app] { setMini(app, false); });
+    if (ImGui::Button(tr("Full"))) app.deferred.push_back([&app] { setMini(app, false); });
     float position = float(p.position());
     ImGui::SetNextItemWidth(-1);
     if (ImGui::SliderFloat("##position", &position, 0, float(std::max(p.duration(), 0.001)), "",
@@ -796,22 +851,22 @@ void miniPlayer(App& app) {
 void settingsWindow(App& app) {
     if (!app.showSettings) return;
     sizeDialog(app.settingsScale, 440);
-    if (ImGui::Begin("Settings", &app.showSettings, ImGuiWindowFlags_NoCollapse)) {
+    if (ImGui::Begin(tr("Settings"), &app.showSettings, ImGuiWindowFlags_NoCollapse)) {
         cw::Settings s = app.player.synth.settings();
         bool changed = false;
         if (ImGui::BeginTabBar("settings")) {
-            if (ImGui::BeginTabItem("Sound", nullptr, app.startSettingsTab == 0 ? ImGuiTabItemFlags_SetSelected : 0)) { soundSettings(app, s, changed); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Engine controls", nullptr, app.startSettingsTab == 1 ? ImGuiTabItemFlags_SetSelected : 0)) { engineSettings(s, changed); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Mix", nullptr, app.startSettingsTab == 5 ? ImGuiTabItemFlags_SetSelected : 0)) { mixSettings(s, changed); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Presets", nullptr, app.startSettingsTab == 6 ? ImGuiTabItemFlags_SetSelected : 0)) {  // only one tab draws, so no slider changes are pending
+            if (ImGui::BeginTabItem(tr("Sound"), nullptr, app.startSettingsTab == 0 ? ImGuiTabItemFlags_SetSelected : 0)) { soundSettings(app, s, changed); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem(tr("Engine controls"), nullptr, app.startSettingsTab == 1 ? ImGuiTabItemFlags_SetSelected : 0)) { engineSettings(s, changed); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem(tr("Mix"), nullptr, app.startSettingsTab == 5 ? ImGuiTabItemFlags_SetSelected : 0)) { mixSettings(s, changed); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem(tr("Presets"), nullptr, app.startSettingsTab == 6 ? ImGuiTabItemFlags_SetSelected : 0)) {  // only one tab draws, so no slider changes are pending
                 presetSettings(app);
                 s = app.player.synth.settings();
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("System", nullptr, app.startSettingsTab == 7 ? ImGuiTabItemFlags_SetSelected : 0)) { systemSettings(app); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Look", nullptr, app.startSettingsTab == 2 ? ImGuiTabItemFlags_SetSelected : 0)) { displaySettings(app); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Keyboard", nullptr, app.startSettingsTab == 3 ? ImGuiTabItemFlags_SetSelected : 0)) { inputSettings(app); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Audio", nullptr, app.startSettingsTab == 4 ? ImGuiTabItemFlags_SetSelected : 0)) { audioSettings(app, s, changed); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem(tr("System"), nullptr, app.startSettingsTab == 7 ? ImGuiTabItemFlags_SetSelected : 0)) { systemSettings(app); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem(tr("Look"), nullptr, app.startSettingsTab == 2 ? ImGuiTabItemFlags_SetSelected : 0)) { displaySettings(app); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem(tr("Keyboard"), nullptr, app.startSettingsTab == 3 ? ImGuiTabItemFlags_SetSelected : 0)) { inputSettings(app); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem(tr("Audio"), nullptr, app.startSettingsTab == 4 ? ImGuiTabItemFlags_SetSelected : 0)) { audioSettings(app, s, changed); ImGui::EndTabItem(); }
             ImGui::EndTabBar();
         }
         if (changed) app.player.synth.setSettings(s);
@@ -867,7 +922,7 @@ void drawFrame(App& app) {
     if (ImGui::BeginTabBar("views")) {
         int index = 0;
         auto tab = [&](const char* name, auto&& body) {
-            const bool wanted = app.openVisuals && std::string(name) == "Visuals";
+            const bool wanted = app.openVisuals && std::string(name) == tr("Visuals");
             if (wanted) app.openVisuals = false;
             const ImGuiTabItemFlags flags = app.startTab == index++ || wanted ? ImGuiTabItemFlags_SetSelected : 0;
             if (!ImGui::BeginTabItem(name, nullptr, flags)) return;
@@ -876,21 +931,21 @@ void drawFrame(App& app) {
             ImGui::EndChild();
             ImGui::EndTabItem();
         };
-        tab("Channels", channelTab);
-        tab("Piano roll", rollTab);
-        tab("Playlist", playlistTab);
-        tab("Library", libraryTab);
-        tab("Wave editor", waveTab);
-        tab("Instruments", designerTab);
-        tab("Visuals", visualsTab);
-        if (app.player.song() && !app.player.song()->lyrics.empty()) tab("Lyrics", lyricsTab);
+        tab(tr("Channels"), channelTab);
+        tab(tr("Piano roll"), rollTab);
+        tab(tr("Playlist"), playlistTab);
+        tab(tr("Library"), libraryTab);
+        tab(tr("Wave editor"), waveTab);
+        tab(tr("Instruments"), designerTab);
+        tab(tr("Visuals"), visualsTab);
+        if (app.player.song() && !app.player.song()->lyrics.empty()) tab(tr("Lyrics"), lyricsTab);
         ImGui::EndTabBar();
     }
     ImGui::Separator();
     {
         std::lock_guard<std::mutex> s(app.statusLock);
         if (!app.update.version.empty()) {
-            if (ImGui::SmallButton(("Get version " + app.update.version).c_str()))
+            if (ImGui::SmallButton((tr("Get version ") + app.update.version).c_str()))
                 SDL_OpenURL(app.update.page.c_str());
             ImGui::SameLine();
         }

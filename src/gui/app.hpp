@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "config.hpp"
+#include "lang.hpp"
 #include "library.hpp"
 #include "midiin.hpp"
 #include "midiwrite.hpp"
@@ -163,6 +164,7 @@ void startVideo(App& app, const std::string& path);
 void setMidiDevice(App& app, const std::string& name);
 void setMini(App& app, bool mini);
 void startRecording(App& app);
+void selectTrack(App& app, int track);  // another song of the same module
 void moveOn(App& app);  // gapless and crossfade
 void stopRecording(App& app);
 void commitNotes(App& app);  // after an edit: rebuild the playing song (lock held)
