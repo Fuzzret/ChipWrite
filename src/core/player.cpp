@@ -13,6 +13,7 @@ void Player::load(std::shared_ptr<const Song> song) {
     song_ = std::move(song);
     playing_ = false;
     position_ = 0;
+    quiet_ = 0;
     next_ = 0;
     loopFrom = loopTo = 0;
     synth.reset();
@@ -52,6 +53,12 @@ void Player::renderTune(float* stereo, int frames) {
     }
     equalizer_.process(stereo, frames, synth.settings().eq, rate);
     position_ += frames * speed / rate;
+    if (song_->module->guessed && !section) {  // a rip that has gone quiet is over
+        float loudest = 0;
+        for (int c = 0; c < tune_->channels(); ++c) loudest = std::max(loudest, tune_->meter(c));
+        quiet_ = loudest < 1e-3f ? quiet_ + double(frames) / rate : 0;
+        if (quiet_ > 4) position_ = song_->duration;
+    }
     if (section) {
         if (position_ >= std::min(loopTo, song_->duration)) seek(loopFrom);
     } else if (position_ >= song_->duration) {
@@ -92,6 +99,7 @@ void Player::dispatch(const Event& e) {
 void Player::seek(double seconds) {
     if (!song_) return;
     const double to = std::clamp(seconds, 0.0, song_->duration);
+    quiet_ = 0;
     if (tune_) {  // a module only runs forwards
         if (to < position_) {
             tune_ = song_->module->open(synth.sampleRate(), song_->track);
@@ -236,6 +244,30 @@ bool writeAudio(std::shared_ptr<const Song> song, const Synth& source, const std
     return true;
 }
 
+using Progress = std::function<bool(double)>;
+
+// The part of a job's progress from `from` to `to`.
+Progress part(const Progress& progress, double from, double to) {
+    if (!progress) return {};
+    return [&progress, from, to](double p) { return progress(from + (to - from) * p); };
+}
+
+constexpr double kMeasuring = 0.3;  // share of an export spent on loudness, if it is levelled
+
+// The gain for an export. False if cancelled while measuring.
+bool exportGain(std::shared_ptr<const Song> song, const Synth& source, const Progress& progress, float& gain) {
+    gain = 1;
+    if (!source.settings().normalize) return true;
+    bool going = true;
+    gain = loudnessGain(std::move(song), source, [&](double p) {
+        going = !progress || progress(p * kMeasuring);
+        return going;
+    });
+    return going;
+}
+
+double measured(const Synth& source) { return source.settings().normalize ? kMeasuring : 0; }
+
 }  // namespace
 
 float loudnessGain(std::shared_ptr<const Song> song, const Synth& source,
@@ -268,8 +300,10 @@ float loudnessGain(std::shared_ptr<const Song> song, const Synth& source,
 bool exportAudio(std::shared_ptr<const Song> song, const Synth& source, const std::string& utf8Path,
                  const std::function<bool(double)>& progress) {
     if (!song) return false;
-    const float gain = source.settings().normalize ? loudnessGain(song, source) : 1.0f;
-    return writeAudio(std::move(song), source, utf8Path, gain, progress);
+    if (!formatForPath(utf8Path)) throw std::runtime_error("Unsupported export format: " + utf8Path);
+    float gain = 1;
+    if (!exportGain(song, source, progress, gain)) return false;
+    return writeAudio(std::move(song), source, utf8Path, gain, part(progress, measured(source), 1));
 }
 
 int exportStems(std::shared_ptr<const Song> song, const Synth& source, const std::string& folder,
@@ -294,13 +328,15 @@ int exportStems(std::shared_ptr<const Song> song, const Synth& source, const std
     }
 
     // One gain for all stems, so that together they still add up to the mix.
-    const float gain = source.settings().normalize ? loudnessGain(song, source) : 1.0f;
+    float gain = 1;
+    if (!exportGain(song, source, progress, gain)) return 0;
+    const double before = measured(source);
     int written = 0;
     for (size_t i = 0; i < channels.size(); ++i) {
         const int c = channels[i];
         auto solo = std::make_unique<Synth>(source);
         for (int other = 0; other < kChannels; ++other) solo->setSolo(other, other == c);
-        std::string name = c % 16 == kDrumChannel ? "Drums" : programName(program[c]);
+        std::string name = names ? names->channelName(c) : c % 16 == kDrumChannel ? "Drums" : programName(program[c]);
         for (char& ch : name)
             if (std::string("\\/:*?\"<>|").find(ch) != std::string::npos) ch = '-';
         char number[8];
@@ -310,7 +346,7 @@ int exportStems(std::shared_ptr<const Song> song, const Synth& source, const std
         for (int n = 2; std::filesystem::exists(std::filesystem::path(std::u8string(path.begin(), path.end())), error); ++n)
             path = base + " (" + std::to_string(n) + ")." + extension;  // existing files are kept
         if (!writeAudio(song, *solo, path, gain, [&](double p) {
-                return !progress || progress((double(i) + p) / double(channels.size()));
+                return !progress || progress(before + (1 - before) * (double(i) + p) / double(channels.size()));
             }))
             break;
         ++written;
@@ -321,8 +357,11 @@ int exportStems(std::shared_ptr<const Song> song, const Synth& source, const std
 bool exportVideo(std::shared_ptr<const Song> song, const Synth& source, const Theme& theme, const std::string& utf8Path,
                  int width, int height, const std::function<bool(double)>& progress, const VideoLook& look) {
     if (!song) return false;
-    constexpr int kRate = 48000, kFps = 30, kPerFrame = kRate / kFps;
-    const float gain = source.settings().normalize ? loudnessGain(song, source) : 1.0f;
+    constexpr int kRate = 48000;
+    const int fps = look.fps == 60 ? 60 : 30, perFrame = kRate / fps;
+    float gain = 1;
+    if (!exportGain(song, source, progress, gain)) return false;
+    const double before = measured(source);
     Player player(kRate);
     prepare(player, song, source);
     const std::vector<Note> notes = songNotes(*song);
@@ -342,25 +381,39 @@ bool exportVideo(std::shared_ptr<const Song> song, const Synth& source, const Th
     if (player.tune())
         for (int c = 0; c < player.tune()->channels(); ++c) channels.push_back(c);
 
+    const std::vector<LyricLine> lines = look.text ? lyricLines(*song) : std::vector<LyricLine>{};
+    SungLine line, following;
+    int shown = -1;
+    auto setLyric = [&] {
+        const int at = lineAt(lines, scene.time);
+        if (at >= 0 && at != shown) {
+            line = layOut(lines[size_t(at)], look.text);
+            following = at + 1 < int(lines.size()) ? layOut(lines[size_t(at) + 1], look.text) : SungLine{};
+            shown = at;
+        }
+        scene.lyric = at >= 0 ? &line : nullptr;
+        scene.nextLyric = at >= 0 ? &following : nullptr;
+    };
+
     const std::filesystem::path path(std::u8string(utf8Path.begin(), utf8Path.end()));
-    auto writer = openVideo(utf8Path, width, height, kFps, kRate);
+    auto writer = openVideo(utf8Path, width, height, fps, kRate);
     auto discard = [&] {
         writer.reset();
         std::error_code ignored;
         std::filesystem::remove(path, ignored);
     };
     try {
-        const uint64_t limit = limitFor(player, kFps);
-        std::vector<float> sound(kPerFrame * 2);
+        const uint64_t limit = limitFor(player, fps);
+        std::vector<float> sound(perFrame * 2);
         std::vector<uint32_t> pixels;
         for (uint64_t frame = 0; player.playing() && frame < limit; ++frame) {
-            scene.time = double(frame) / kFps * player.speed;
-            player.render(sound.data(), kPerFrame);
+            scene.time = double(frame) / fps * player.speed;
+            player.render(sound.data(), perFrame);
             for (float& v : sound) v *= gain;
             if (style == Visual::Spectrum) {  // the last two frames of sound, in mono
-                if (scene.sound.size() >= size_t(kPerFrame) * 2)
-                    scene.sound.erase(scene.sound.begin(), scene.sound.begin() + kPerFrame);
-                for (int i = 0; i < kPerFrame; ++i) scene.sound.push_back((sound[2 * i] + sound[2 * i + 1]) / 2);
+                if (scene.sound.size() >= size_t(perFrame) * 2)
+                    scene.sound.erase(scene.sound.begin(), scene.sound.begin() + perFrame);
+                for (int i = 0; i < perFrame; ++i) scene.sound.push_back((sound[2 * i] + sound[2 * i + 1]) / 2);
             }
             if (style == Visual::Scopes) {
                 scene.traces.resize(channels.size());
@@ -370,10 +423,11 @@ bool exportVideo(std::shared_ptr<const Song> song, const Synth& source, const Th
                         scene.traces[i].samples.clear();
                 }
             }
+            setLyric();
             drawScene(pixels, width, height, scene, theme, bars);
             writer->frame(pixels.data());
-            writer->audio(sound.data(), kPerFrame);
-            if (progress && !progress(std::min(1.0, double(frame + 1) / limit))) {
+            writer->audio(sound.data(), perFrame);
+            if (progress && !progress(before + (1 - before) * std::min(1.0, double(frame + 1) / limit))) {
                 discard();
                 return false;
             }

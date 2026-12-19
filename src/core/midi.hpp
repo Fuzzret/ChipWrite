@@ -34,7 +34,7 @@ struct Song {
     std::vector<Tempo> tempos;  // changes only; 120 BPM before the first
     int timeBase = 0;           // ticks per quarter note, 0 for SMPTE files
     double duration = 0;        // time of the last event, seconds
-    std::shared_ptr<const Module> module;  // MOD, XM, NSF or GBS instead of events
+    std::shared_ptr<const Module> module;  // a module or console rip instead of events
     int track = 0;                         // which song of the module
 };
 
@@ -43,6 +43,7 @@ Song parseMidi(const std::vector<uint8_t>& data);
 std::vector<uint8_t> readFile(const std::string& utf8Path);
 // Any file the player opens: MIDI or a module. Throws like parseMidi.
 Song loadSongFile(const std::string& utf8Path);
-Song trackOf(std::shared_ptr<const Module> module, int track);
+// `seconds` replaces the length where the file does not give one.
+Song trackOf(std::shared_ptr<const Module> module, int track, double seconds = 0);
 
 }  // namespace cw

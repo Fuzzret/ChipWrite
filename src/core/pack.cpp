@@ -5,7 +5,10 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <vector>
+
+#include "files.hpp"
 
 namespace cw {
 namespace {
@@ -50,7 +53,7 @@ UserInstrument instrumentFrom(int program) {
 bool savePack(const InstrumentPack& pack, const std::string& utf8Path) {
     std::error_code error;
     std::filesystem::create_directories(toPath(utf8Path).parent_path(), error);
-    std::ofstream out(toPath(utf8Path), std::ios::trunc | std::ios::binary);
+    std::ostringstream out;
     out << kHeader << '\n';
     for (const auto& [program, u] : pack.instruments) {
         std::string name = u.name.substr(0, 60);
@@ -76,8 +79,7 @@ bool savePack(const InstrumentPack& pack, const std::string& utf8Path) {
         put("arprate", thousandths(u.arpRate));
         put("octave", u.octave);
     }
-    out.flush();
-    return bool(out);
+    return replaceFile(utf8Path, out.str());
 }
 
 std::shared_ptr<InstrumentPack> loadPack(const std::string& utf8Path) {

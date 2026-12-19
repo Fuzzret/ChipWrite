@@ -11,7 +11,9 @@
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
+#include "files.hpp"
 #include "shell.hpp"
+#include "xmwrite.hpp"
 
 float uiScale = 1;
 
@@ -37,8 +39,22 @@ void SDLCALL feedAudio(void* userdata, SDL_AudioStream* stream, int additional, 
         const int n = std::min(frames, 512);
         {
             std::lock_guard<std::mutex> g(app.lock);
+            const double from = app.player.position();
+            const bool playing = app.player.playing();
             app.player.render(buffer, n);
             if (app.player.playing()) app.fader.mix(buffer, n);
+            if (app.takeStarts.exchange(false)) app.takeTime = 0;
+            if (app.config.metronome) {
+                const cw::Song* song = app.player.song();
+                if (playing && song && !song->module) {
+                    app.metronome.mix(buffer, n, *song, from, app.player.speed, app.player.synth.sampleRate());
+                } else if (app.recording) {  // nothing playing along: the click keeps the time
+                    static const cw::Song kEmpty;
+                    app.metronome.mix(buffer, n, kEmpty, app.takeTime, app.config.recordBpm / 120.0,
+                                      app.player.synth.sampleRate());
+                    app.takeTime += double(n) / app.player.synth.sampleRate() * app.config.recordBpm / 120.0;
+                }
+            }
             {
                 std::lock_guard<std::mutex> l(app.liveLock);
                 for (uint32_t e : app.liveEvents)
@@ -67,7 +83,9 @@ void SDLCALL feedAudio(void* userdata, SDL_AudioStream* stream, int additional, 
 
 bool loadSong(App& app, const std::string& path) {
     try {
-        auto song = std::make_shared<const cw::Song>(cw::loadSongFile(path));
+        cw::Song loaded = cw::loadSongFile(path);
+        if (loaded.module) loaded = cw::trackOf(loaded.module, loaded.track, trackLength(app, path, loaded.track));
+        auto song = std::make_shared<const cw::Song>(std::move(loaded));
         auto notes = cw::songNotes(*song);
         {
             std::lock_guard<std::mutex> g(app.lock);
@@ -92,9 +110,13 @@ bool loadSong(App& app, const std::string& path) {
             app.player.load(song);
             app.player.play();
             app.library.played(path);
+            app.libraryChanged = true;
             app.notes = std::move(notes);
             app.songPath = path;
             app.undo.clear();
+            app.redo.clear();
+            app.drawn.clear();
+            app.dragNote = -1;
             app.dirty = false;
             app.dragNote = -1;
         }
@@ -142,6 +164,8 @@ void SDLCALL onPicked(void* userdata, const char* const* files, int filter) {
     if (ticket.pick == Pick::Video && !endsWith(paths[0], ".mp4")) paths[0] += ".mp4";
     if ((ticket.pick == Pick::SaveSong || ticket.pick == Pick::SaveTake) && !endsWith(paths[0], ".mid"))
         paths[0] += ".mid";
+    if (ticket.pick == Pick::SaveList && !cw::isPlaylistFile(paths[0])) paths[0] += ".m3u8";
+    if (ticket.pick == Pick::ExportXm && !endsWith(paths[0], ".xm")) paths[0] += ".xm";
     if (ticket.pick == Pick::ExportPack && !endsWith(paths[0], ".cwpack")) paths[0] += ".cwpack";
     std::lock_guard<std::mutex> g(ticket.app->dialogLock);
     ticket.app->picked.emplace_back(ticket.pick, std::move(paths));
@@ -232,10 +256,19 @@ void saveSong(App& app, const std::string& path) {
         return;
     }
     try {
+        // Saving keeps what this program knows of a song, so the first version of
+        // a file made elsewhere stays beside it.
+        std::error_code error;
+        std::filesystem::path first = toPath(path);
+        first += ".bak";
+        if (path != app.backedUp && std::filesystem::exists(toPath(path), error) && !std::filesystem::exists(first, error))
+            std::filesystem::copy_file(toPath(path), first, error);
         cw::saveMidi(*song, path);
+        app.backedUp = path;
         app.dirty = false;
         app.songPath = path;
-        app.playlist.add(path);
+        const auto& files = app.playlist.files();
+        if (std::find(files.begin(), files.end(), path) == files.end()) app.playlist.add(path);
         app.say(tr("Saved ") + path);
     } catch (const std::exception& e) {
         app.say(e.what());
@@ -252,6 +285,13 @@ void saveTake(App& app, const std::string& path) {
     song.timeBase = 480;
     song.title = "Recording";
     song.duration = song.events.back().time;
+    song.tempos = {{0, double(app.config.recordBpm)}};
+    static constexpr double kSteps[] = {0, 1, 0.5, 0.25, 0.125};
+    if (const double step = kSteps[std::clamp(app.config.recordSnap, 0, 4)]; step > 0) {
+        auto notes = cw::songNotes(song);
+        cw::quantize(notes, song, step);
+        song = cw::withNotes(song, notes);
+    }
     try {
         cw::saveMidi(song, path);
         {
@@ -278,8 +318,8 @@ void updateGain(App& app) {
         }
         const int sound = int(s.engine) * 100 + int(s.instruments);
         song = app.player.sharedSong();
-        if (!song || app.measuring || (song.get() == app.measured && sound == app.measuredSound)) return;
-        app.measured = song.get();
+        if (!song || app.measuring || (song == app.measured && sound == app.measuredSound)) return;
+        app.measured = song;
         app.measuredSound = sound;
         synth = std::make_shared<cw::Synth>(app.player.synth);
     }
@@ -289,6 +329,18 @@ void updateGain(App& app) {
         const float gain = cw::loudnessGain(song, *synth, [&app](double) { return !app.stopMeasuring; });
         app.gain = gain;
         app.measuring = false;
+    });
+}
+
+void startXm(App& app, const std::string& path) {
+    auto [song, synth] = snapshot(app);
+    if (!song) return;
+    startJob(app, [&app, song = song, synth = synth, path] {
+        const bool done = cw::saveXm(*song, *synth, path, [&app](double p) {
+            app.progress = float(p);
+            return !app.cancel;
+        });
+        return done ? tr("Saved ") + path : std::string(tr("Export cancelled"));
     });
 }
 
@@ -322,6 +374,11 @@ void handlePicks(App& app) {
             case Pick::StemFolder: startStems(app, paths[0]); break;
             case Pick::SaveSong: saveSong(app, paths[0]); break;
             case Pick::SaveTake: saveTake(app, paths[0]); break;
+            case Pick::SaveList:
+                app.say(cw::writeM3u(app.playlist.files(), paths[0]) ? tr("Saved ") + paths[0]
+                                                                     : tr("Could not save ") + paths[0]);
+                break;
+            case Pick::ExportXm: startXm(app, paths[0]); break;
             case Pick::ImportPack: importPack(app, paths[0]); break;
             case Pick::Background: loadBackground(app, paths[0]); break;
             case Pick::LibraryFolder:
@@ -398,14 +455,28 @@ void addFiles(App& app, const std::vector<std::string>& paths) {
     app.say(tr("Added ") + std::to_string(added) + (added == 1 ? tr(" song") : tr(" songs")) + tr(" to the playlist"));
 }
 
-void playIndex(App& app, int index) {
-    if (index < 0 || index >= app.playlist.size()) return;
+bool playIndex(App& app, int index) {
+    if (index < 0 || index >= app.playlist.size()) return false;
     if (app.dirty) {  // ask before the edited notes are lost
         app.afterDiscard = [&app, index] { playIndex(app, index); };
-        return;
+        return true;
     }
     app.playlist.select(index);
-    loadSong(app, app.playlist.files()[index]);
+    return loadSong(app, app.playlist.files()[index]);
+}
+
+// Goes on to the next song, or back. Files that are missing or broken are passed
+// over, but each at most once, so a list of nothing else comes to an end.
+static void advance(App& app, int direction, bool finished) {
+    const double fade = app.pendingFade;
+    for (int tries = app.playlist.size(); tries > 0; --tries) {
+        const int index = direction > 0 ? app.playlist.next(finished) : app.playlist.previous();
+        if (index < 0) return;
+        app.pendingFade = fade;
+        if (playIndex(app, index)) return;
+        // A broken song that is set to repeat would otherwise be tried for ever.
+        if (app.playlist.repeat == cw::Repeat::One) finished = false;
+    }
 }
 
 void openFiles(App& app, const std::vector<std::string>& paths) {
@@ -420,6 +491,12 @@ void openFiles(App& app, const std::vector<std::string>& paths) {
             continue;
         }
         const auto& files = app.playlist.files();
+        if (cw::isPlaylistFile(path)) {
+            const int before = app.playlist.size();
+            if (app.playlist.add(path) && first < 0) first = before;
+            else if (first < 0) app.say(tr("No songs in ") + baseName(path));
+            continue;
+        }
         const auto found = std::find(files.begin(), files.end(), path);
         int index = int(found - files.begin());
         if (found == files.end()) {
@@ -435,12 +512,20 @@ void openFiles(App& app, const std::vector<std::string>& paths) {
 }
 
 void skip(App& app, int direction) {
-    playIndex(app, direction > 0 ? app.playlist.next(false) : app.playlist.previous());
+    advance(app, direction, false);
 }
 
 void showDialog(App& app, Pick pick) {
     static const SDL_DialogFileFilter saved[] = {{"MIDI files", "mid"}};
-    static const SDL_DialogFileFilter midi[] = {{"Songs", "mid;midi;smf;rmi;mod;xm;nsf;gbs"}, {"All files", "*"}};
+    static const std::string songs = [] {
+        std::string list = "mid;midi;smf;rmi";
+        for (const char* type : cw::kModuleTypes) list += std::string(";") + type;
+        return list;
+    }();
+    static const SDL_DialogFileFilter midi[] = {
+        {"Songs", songs.c_str()}, {"Playlists", "m3u;m3u8"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter lists[] = {{"Playlist", "m3u8"}};
+    static const SDL_DialogFileFilter xm[] = {{"Tracker module", "xm"}};
     static const SDL_DialogFileFilter font[] = {{"SoundFont", "sf2"}};
     static const SDL_DialogFileFilter video[] = {{"MP4 video", "mp4"}};
     static const SDL_DialogFileFilter packs[] = {{"Instrument pack", "cwpack"}};
@@ -453,7 +538,9 @@ void showDialog(App& app, Pick pick) {
     Ticket* ticket = &app.tickets[int(pick)];
     switch (pick) {
         case Pick::Open:
-        case Pick::AddFiles: SDL_ShowOpenFileDialog(onPicked, ticket, app.window, midi, 2, nullptr, true); break;
+        case Pick::AddFiles: SDL_ShowOpenFileDialog(onPicked, ticket, app.window, midi, 3, nullptr, true); break;
+        case Pick::SaveList: SDL_ShowSaveFileDialog(onPicked, ticket, app.window, lists, 1, nullptr); break;
+        case Pick::ExportXm: SDL_ShowSaveFileDialog(onPicked, ticket, app.window, xm, 1, nullptr); break;
         case Pick::AddFolder:
         case Pick::ConvertFolder:
         case Pick::LibraryFolder:
@@ -472,6 +559,31 @@ void showDialog(App& app, Pick pick) {
     }
 }
 
+// A length set by hand for one track, else the general one.
+static double lengthIn(const cw::Config& config, const std::string& path, int track) {
+    const std::string suffix = "|" + std::to_string(track) + "|" + path;
+    for (const auto& entry : config.trackLengths)
+        if (entry.size() > suffix.size() && entry.compare(entry.size() - suffix.size(), suffix.size(), suffix) == 0)
+            return std::clamp(SDL_atoi(entry.c_str()), 1, 3600);
+    return config.ripSeconds;
+}
+
+double trackLength(const App& app, const std::string& path, int track) { return lengthIn(app.config, path, track); }
+
+void setTrackLength(App& app, double seconds) {
+    const cw::Song* song = app.player.song();
+    if (!song || !song->module || !song->module->guessed) return;
+    const std::string suffix = "|" + std::to_string(song->track) + "|" + app.songPath;
+    auto& list = app.config.trackLengths;
+    std::erase_if(list, [&](const std::string& e) {
+        return e.size() > suffix.size() && e.compare(e.size() - suffix.size(), suffix.size(), suffix) == 0;
+    });
+    if (int(seconds) != app.config.ripSeconds) list.push_back(std::to_string(int(seconds)) + suffix);
+    cw::Song changed = *song;
+    changed.duration = seconds;
+    app.player.replace(std::make_shared<const cw::Song>(std::move(changed)));
+}
+
 // Every playlist song, converted with the current sound. Existing files are kept.
 void convertPlaylist(App& app, const std::string& folder) {
     const auto [current, synth] = snapshot(app);
@@ -479,19 +591,30 @@ void convertPlaylist(App& app, const std::string& folder) {
     const auto& formats = cw::exportFormats();
     const std::string extension = formats[std::clamp(app.convertFormat, 0, int(formats.size()) - 1)].extension;
     if (files.empty()) return;
-    startJob(app, [&app, synth = synth, files, folder, extension] {
+    // Lengths are looked up now: the settings belong to this thread.
+    const cw::Config config = app.config;
+    startJob(app, [&app, synth = synth, files, folder, extension, config] {
         int saved = 0, failed = 0;
         for (size_t i = 0; i < files.size() && !app.cancel; ++i) {
             try {
-                const auto song = std::make_shared<const cw::Song>(cw::loadSongFile(files[i]));
-                const std::string stem = fromPath(toPath(files[i]).stem());
-                std::filesystem::path out = toPath(folder) / toPath(stem + "." + extension);
-                for (int n = 2; std::filesystem::exists(out); ++n)
-                    out = toPath(folder) / toPath(stem + " (" + std::to_string(n) + ")." + extension);
-                saved += cw::exportAudio(song, *synth, fromPath(out), [&](double p) {
-                    app.progress = float((double(i) + p) / double(files.size()));
-                    return !app.cancel;
-                });
+                const cw::Song loaded = cw::loadSongFile(files[i]);
+                const bool rip = loaded.module && loaded.module->tracks > 1 && config.allTracks;
+                const int tracks = rip ? loaded.module->tracks : 1;
+                for (int t = 0; t < tracks && !app.cancel; ++t) {
+                    const int track = rip ? t : loaded.track;
+                    const auto song = std::make_shared<const cw::Song>(
+                        loaded.module ? cw::trackOf(loaded.module, track, lengthIn(config, files[i], track)) : loaded);
+                    std::string stem = fromPath(toPath(files[i]).stem());
+                    if (rip) stem += (t < 9 ? " - 0" : " - ") + std::to_string(t + 1);
+                    std::filesystem::path out = toPath(folder) / toPath(stem + "." + extension);
+                    for (int n = 2; std::filesystem::exists(out); ++n)
+                        out = toPath(folder) / toPath(stem + " (" + std::to_string(n) + ")." + extension);
+                    const bool done = cw::exportAudio(song, *synth, fromPath(out), [&](double p) {
+                        app.progress = float((double(i) + (t + p) / tracks) / double(files.size()));
+                        return !app.cancel;
+                    });
+                    if (done && t + 1 == tracks) ++saved;
+                }
             } catch (const std::exception&) {
                 ++failed;
             }
@@ -592,6 +715,7 @@ void commitNotes(App& app) {
                      [](const cw::Note& a, const cw::Note& b) { return a.start < b.start; });
     if (!app.player.song()) return;
     app.player.replace(std::make_shared<const cw::Song>(cw::withNotes(*app.player.song(), app.notes)));
+    app.redo.clear();
     app.dirty = true;
 }
 
@@ -602,17 +726,30 @@ void pushUndo(App& app) {
 
 void replaceSong(App& app, cw::Song song) {
     app.player.replace(std::make_shared<const cw::Song>(std::move(song)));
+    app.redo.clear();
     app.dirty = true;
 }
 
-void undoNotes(App& app) {
-    if (app.undo.empty()) return;
-    App::Step step = std::move(app.undo.back());
-    app.undo.pop_back();
-    app.dragNote = -1;
+static void stepBack(App& app, std::vector<App::Step>& from, std::vector<App::Step>& to) {
+    if (from.empty() || app.dragNote >= 0 || !app.drawn.empty()) return;  // not in the middle of a change
+    to.push_back({app.player.sharedSong(), app.notes});
+    App::Step step = std::move(from.back());
+    from.pop_back();
     app.notes = std::move(step.notes);
     app.player.replace(step.song);
     app.dirty = true;
+}
+
+void undoNotes(App& app) { stepBack(app, app.undo, app.redo); }
+void redoNotes(App& app) { stepBack(app, app.redo, app.undo); }
+
+bool canSaveNow(const App& app) {
+    return endsWith(app.songPath, ".mid") || endsWith(app.songPath, ".midi") || endsWith(app.songPath, ".smf");
+}
+
+void saveNow(App& app) {
+    if (!canSaveNow(app)) showDialog(app, Pick::SaveSong);
+    else app.deferred.push_back([&app] { saveSong(app, app.songPath); });
 }
 
 void startNewSong(App& app) {
@@ -628,6 +765,7 @@ void startNewSong(App& app) {
     app.player.load(std::make_shared<const cw::Song>(cw::newSong()));
     app.notes.clear();
     app.undo.clear();
+    app.redo.clear();
     app.songPath.clear();
     app.dragNote = -1;
     app.editing = true;
@@ -648,6 +786,7 @@ void startRecording(App& app) {
         app.take.push_back(e);
     }
     app.recordStart = SDL_GetTicks();
+    app.takeStarts = true;
     app.recording = true;
     app.say(tr("Recording from the MIDI keyboard..."));
 }
@@ -683,22 +822,33 @@ void setMini(App& app, bool mini) {
     SDL_SyncWindow(app.window);
 }
 
+// The rest of a console rip's songs play before the next file. They go round from
+// the one the file starts with. -1 after the last.
+static int nextTrack(const App& app) {
+    const cw::Song* song = app.player.song();
+    if (!song || !song->module || song->module->tracks < 2 || !app.config.allTracks) return -1;
+    const int next = (song->track + 1) % song->module->tracks;
+    return next == song->module->firstTrack ? -1 : next;
+}
+
 // Gapless or crossfade: starts the next song before this one has stopped.
 void moveOn(App& app) {
     const double between = app.config.between;
-    if (between < 0 || app.dirty || app.editing || app.songPath.empty() || app.playlist.current() < 0) return;
+    if (between < 0 || app.dirty || app.editing || app.songPath.empty()) return;
+    int track = -1;
     {
         std::lock_guard<std::mutex> g(app.lock);
         const auto& p = app.player;
-        if (!p.playing() || p.loop || p.loopTo > p.loopFrom || p.song() == app.movedOn) return;
+        if (!p.playing() || p.loop || p.loopTo > p.loopFrom || p.sharedSong() == app.movedOn) return;
         const double early = std::max(0.03, between * p.speed);
         if (p.duration() <= early * 2 || p.position() < p.duration() - early) return;
-        app.movedOn = p.song();
+        app.movedOn = p.sharedSong();
+        track = nextTrack(app);
     }
-    const int next = app.playlist.next(true);
-    if (next < 0) return;
+    if (track < 0 && !app.playlist.started()) return;
     app.pendingFade = between;
-    playIndex(app, next);
+    if (track >= 0) selectTrack(app, track);
+    else advance(app, 1, true);
     app.pendingFade = -1;
 }
 
@@ -706,9 +856,29 @@ void selectTrack(App& app, int track) {
     std::lock_guard<std::mutex> g(app.lock);
     const cw::Song* song = app.player.song();
     if (!song || !song->module || track < 0 || track >= song->module->tracks) return;
-    app.fader.stop();
-    app.player.load(std::make_shared<const cw::Song>(cw::trackOf(song->module, track)));
+    if (app.pendingFade >= 0) app.fader.begin(app.player, app.pendingFade);
+    else app.fader.stop();
+    app.player.load(std::make_shared<const cw::Song>(
+        cw::trackOf(song->module, track, trackLength(app, app.songPath, track))));
     app.player.play();
+}
+
+// The settings as they are now, ready to be written.
+static void gatherConfig(App& app) {
+    std::lock_guard<std::mutex> g(app.lock);
+    const cw::SoundPreset sound = app.hasStash ? app.stash : currentSound(app);
+    app.config.synth = sound.synth;
+    app.config.pack = sound.synth.pack ? sound.synth.pack->name : "";
+    app.config.channelEngine = sound.channelEngine;
+    app.config.loop = app.player.loop;
+    app.config.playlist = app.playlist.files();
+    app.config.shuffle = app.playlist.shuffle;
+    app.config.repeat = int(app.playlist.repeat);
+    if (app.mini) return;
+    const SDL_WindowFlags now = SDL_GetWindowFlags(app.window);
+    app.config.maximized = (now & SDL_WINDOW_MAXIMIZED) != 0;
+    if (!(now & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN)))
+        SDL_GetWindowSize(app.window, &app.config.windowWidth, &app.config.windowHeight);
 }
 
 // usage: chipwrite [song.mid ...] [--config file] [--screenshot out.bmp [--show-settings] [--tab n]]
@@ -825,7 +995,8 @@ int main(int argc, char** argv) {
 
     std::vector<std::string> dropped;
     bool running = true, wasPlaying = false;
-    Uint64 lastInbox = 0, lastHanded = 0;
+    Uint64 lastInbox = 0, lastHanded = 0, lastSaved = SDL_GetTicks();
+    std::string savedText;
     for (int frame = 0; running; ++frame) {
         shell::enableMediaKeys(app.config.mediaKeys && shot.empty());
         const Uint64 frameStart = SDL_GetTicksNS();
@@ -876,6 +1047,14 @@ int main(int argc, char** argv) {
                 lastHanded = lastInbox;
             }
         }
+        // Settings are kept as they change, not only at the end, in case it comes suddenly.
+        if (shot.empty() && SDL_GetTicks() - lastSaved > 15000) {
+            lastSaved = SDL_GetTicks();
+            gatherConfig(app);
+            const std::string text = cw::configText(app.config);
+            if (text != savedText && cw::replaceFile(configPath, text)) savedText = text;
+            if (app.libraryChanged && app.library.save(app.dataDir + "library.txt")) app.libraryChanged = false;
+        }
         updateGain(app);
         if (mini && frame == 5) setMini(app, true);
         if (!videoOut.empty() && frame == 3) startVideo(app, videoOut);
@@ -887,15 +1066,18 @@ int main(int argc, char** argv) {
         }
 
         bool ended = false;
+        int track = -1;
         {
             std::lock_guard<std::mutex> g(app.lock);
             const bool playing = app.player.playing();
             ended = wasPlaying && !playing && app.player.finished();
             wasPlaying = playing;
+            if (ended) track = nextTrack(app);
             // The keyboard sounds like the song's settings.
             app.live.setSettings(app.player.synth.settings());
         }
-        if (ended && app.playlist.current() >= 0 && !app.dirty && !app.songPath.empty()) playIndex(app, app.playlist.next(true));
+        if (ended && track >= 0) selectTrack(app, track);
+        else if (ended && app.playlist.started() && !app.dirty && !app.songPath.empty()) advance(app, 1, true);
         moveOn(app);
         takeScan(app);
         if (app.quit) running = false;
@@ -941,18 +1123,7 @@ int main(int argc, char** argv) {
     if (shot.empty()) {  // automated runs leave the user's settings alone
         app.library.save(app.dataDir + "library.txt");
         setMini(app, false);
-        const cw::SoundPreset sound = app.hasStash ? app.stash : currentSound(app);
-        app.config.synth = sound.synth;
-        app.config.pack = sound.synth.pack ? sound.synth.pack->name : "";
-        app.config.channelEngine = sound.channelEngine;
-        app.config.loop = app.player.loop;
-        app.config.playlist = app.playlist.files();
-        app.config.shuffle = app.playlist.shuffle;
-        app.config.repeat = int(app.playlist.repeat);
-        const SDL_WindowFlags now = SDL_GetWindowFlags(app.window);
-        app.config.maximized = (now & SDL_WINDOW_MAXIMIZED) != 0;
-        if (!(now & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN)))
-            SDL_GetWindowSize(app.window, &app.config.windowWidth, &app.config.windowHeight);
+        gatherConfig(app);
         cw::saveConfig(app.config, configPath);
     }
     ImGui_ImplSDLRenderer3_Shutdown();

@@ -161,6 +161,7 @@ private:
 
     void trigger(Voice& v) {
         const Cell& c = v.cell;
+        if (c.effect == 9 && c.param) v.offset = c.param;  // takes effect on this very note
         const bool glide = c.effect == 3 || c.effect == 5 || (song_->xm && c.volume >= 0xF0);
         if (c.instrument)
             v.instrument = c.instrument <= song_->instruments.size() ? &song_->instruments[c.instrument - 1] : nullptr;
@@ -217,7 +218,6 @@ private:
             case 27: keep(v.retrig); break;
             default: break;
         }
-        if (c.effect == 9) keep(v.offset);
         const int column = c.volume;
         if (song_->xm) {
             if (column >= 0x10 && column <= 0x50) v.volume = column - 0x10;

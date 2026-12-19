@@ -1,223 +1,119 @@
 // NSF: NES music as the program that played it. This runs that program on a
-// 6502 and imitates the console's five sound channels. Extra sound chips that
-// some cartridges carried (VRC6, FDS and the like) are not imitated.
+// 6502 and imitates the console's sound channels, and the extra chips that some
+// cartridges carried (all but the VRC7).
 #include <cmath>
 #include <cstring>
 
 #include "chiptune.hpp"
+#include "nesapu.hpp"
+#include "nesextra.hpp"
 
 namespace cw {
 namespace {
 
-constexpr double kClock = 1789773;  // NTSC
 constexpr uint16_t kReturn = 0x5000;  // nothing is mapped here: a routine that returns to it is done
+
+enum Extra { kVrc6 = 1, kVrc7 = 2, kFds = 4, kMmc5 = 8, kN163 = 16, kS5b = 32 };
 
 struct Rom {
     std::vector<uint8_t> data;  // whole 4 KB banks
     std::array<uint8_t, 8> banks{};
     uint16_t init = 0, play = 0;
-    double plays = 60.1;
-    int songs = 1;
+    double plays = 60.1, clock = 1789773;
+    int songs = 1, extra = 0;
 };
 
-const uint8_t kLengths[32] = {10, 254, 20, 2,  40, 4,  80, 6,  160, 8,  60, 10, 14, 12, 26, 14,
-                              12, 16,  24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30};
-const int kNoisePeriods[16] = {4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068};
-const int kDmcPeriods[16] = {428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54};
-
-struct Envelope {
-    int volume = 0, decay = 0, divider = 0;
-    bool constant = false, loop = false, start = false;
-    void write(uint8_t v) { volume = v & 15; constant = v & 16; loop = v & 32; }
-    void clock() {
-        if (start) { start = false; decay = 15; divider = volume; return; }
-        if (divider) { --divider; return; }
-        divider = volume;
-        if (decay) --decay;
-        else if (loop) decay = 15;
-    }
-    int level() const { return constant ? volume : decay; }
-};
-
-struct Pulse {
-    Envelope envelope;
-    int duty = 0, timer = 0, length = 0, sweepPeriod = 0, sweepShift = 0, sweepCount = 0;
-    bool sweep = false, negate = false, reload = false, enabled = false;
-    double phase = 0;
-    int target(bool first) const {
-        const int change = timer >> sweepShift;
-        return negate ? timer - change - (first ? 1 : 0) : timer + change;
-    }
-};
+std::vector<std::string> channelNames(int extra) {
+    std::vector<std::string> names = {"Pulse 1", "Pulse 2", "Triangle", "Noise", "Samples"};
+    if (extra & kVrc6) names.insert(names.end(), {"VRC6 pulse 1", "VRC6 pulse 2", "VRC6 saw"});
+    if (extra & kFds) names.push_back("Disk System");
+    if (extra & kMmc5) names.insert(names.end(), {"MMC5 pulse 1", "MMC5 pulse 2", "MMC5 samples"});
+    if (extra & kN163)
+        for (int i = 1; i <= 8; ++i) names.push_back("N163 " + std::to_string(i));
+    if (extra & kS5b) names.insert(names.end(), {"5B square 1", "5B square 2", "5B square 3"});
+    return names;
+}
 
 class NsfTune : public ChipTune {
 public:
     NsfTune(std::shared_ptr<const Rom> rom, int rate, int song)
-        : ChipTune(rate, 5, rom->plays), rom_(std::move(rom)), bank_(rom_->banks) {
+        : ChipTune(rate, int(channelNames(rom->extra).size()), rom->plays), rom_(std::move(rom)),
+          names_(channelNames(rom_->extra)), bank_(rom_->banks) {
         gain_ = 0.22f;
+        apu_.clock = rom_->clock;
+        apu_.memory = [this](uint16_t at) { return read(at); };
+        if (rom_->extra & kFds) {  // the disk's RAM, which programs may rewrite
+            disk_.assign(0xA000, 0);
+            for (int i = 0; i < 8; ++i) loadDisk(2 + i, rom_->banks[i]);
+            loadDisk(0, rom_->banks[6]);
+            loadDisk(1, rom_->banks[7]);
+        }
+        // Players may count on the channels being cleared and switched on.
+        for (uint16_t at = 0x4000; at <= 0x4013; ++at) write(at, 0);
+        write(0x4015, 0);
+        write(0x4015, 0x0F);
+        if (rom_->extra & kFds) write(0x408A, 0xE8);
         a_ = uint8_t(song);
         run(rom_->init, 20'000'000);
     }
 
-    std::string channelName(int c) const override {
-        static const char* const kNames[] = {"Pulse 1", "Pulse 2", "Triangle", "Noise", "Samples"};
-        return kNames[std::clamp(c, 0, 4)];
-    }
+    std::string channelName(int c) const override { return names_[std::clamp(c, 0, int(names_.size()) - 1)]; }
 
 protected:
     void play() override { run(rom_->play, 200'000); }
 
     void chip(float* value, float*) override {
-        frame_ += 240.0 / rate_;
-        while (frame_ >= 1) {
-            frame_ -= 1;
-            quarter();
-        }
-        for (int i = 0; i < 2; ++i) {
-            Pulse& p = pulse_[i];
-            p.phase += kClock / (16.0 * (p.timer + 1)) / rate_;
-            p.phase -= std::floor(p.phase);
-            static const double kDuty[4] = {0.125, 0.25, 0.5, 0.75};
-            const bool silent = !p.length || p.timer < 8 || p.target(i == 0) > 0x7FF;
-            value[i] = silent || p.phase >= kDuty[p.duty] ? 0 : p.envelope.level() / 15.0f;
-        }
-        if (triangleLength_ && linear_ && triangleTimer_ >= 2) {
-            trianglePhase_ += kClock / (32.0 * (triangleTimer_ + 1)) / rate_;
-            trianglePhase_ -= std::floor(trianglePhase_);
-        }
-        const int step = int(trianglePhase_ * 32) & 31;
-        value[2] = (step < 16 ? 15 - step : step - 16) / 15.0f;  // held when stopped
-
-        noiseClock_ += kClock / kNoisePeriods[noisePeriod_] / rate_;
-        float sum = 0;
-        int count = 0;
-        for (; noiseClock_ >= 1; noiseClock_ -= 1, ++count) {
-            const int bit = (shift_ ^ (shift_ >> (noiseShort_ ? 6 : 1))) & 1;
-            shift_ = uint16_t(shift_ >> 1 | bit << 14);
-            sum += shift_ & 1 ? 0 : 1;
-        }
-        const float noise = count ? sum / count : (shift_ & 1 ? 0.0f : 1.0f);
-        value[3] = noiseLength_ ? noise * noiseEnvelope_.level() / 15.0f * 0.7f : 0;
-
-        dmcClock_ += kClock / kDmcPeriods[dmcRate_] / rate_;
-        for (; dmcClock_ >= 1; dmcClock_ -= 1) sampleBit();
-        value[4] = dmcLevel_ / 127.0f;
+        apu_.render(value, rate_);
+        value += 5;
+        const double cycles = rom_->clock / rate_;
+        if (rom_->extra & kVrc6) { vrc6_.render(value, cycles); value += 3; }
+        if (rom_->extra & kFds) { fds_.render(value, cycles); value += 1; }
+        if (rom_->extra & kMmc5) { mmc5_.render(value, cycles, rate_); value += 3; }
+        if (rom_->extra & kN163) { n163_.render(value, cycles); value += 8; }
+        if (rom_->extra & kS5b) s5b_.render(value, rom_->clock / 2, rate_);
     }
 
 private:
-    // --- the sound chip
-    void quarter() {
-        const bool half = (quarters_++ & 1) == 0;
-        for (auto& p : pulse_) p.envelope.clock();
-        noiseEnvelope_.clock();
-        if (linearReload_) linear_ = linearValue_;
-        else if (linear_) --linear_;
-        if (!triangleControl_) linearReload_ = false;
-        if (!half) return;
-        for (int i = 0; i < 2; ++i) {
-            Pulse& p = pulse_[i];
-            if (p.length && !p.envelope.loop) --p.length;
-            if (!p.sweepCount && p.sweep && p.sweepShift && p.timer >= 8 && p.target(i == 0) <= 0x7FF)
-                p.timer = std::max(0, p.target(i == 0));
-            if (!p.sweepCount || p.reload) { p.sweepCount = p.sweepPeriod; p.reload = false; }
-            else --p.sweepCount;
-        }
-        if (triangleLength_ && !triangleControl_) --triangleLength_;
-        if (noiseLength_ && !noiseEnvelope_.loop) --noiseLength_;
-    }
-
-    void sampleBit() {
-        if (!dmcBits_) {
-            if (!dmcLeft_ && dmcLoop_) restartSample();
-            if (!dmcLeft_) return;
-            dmcByte_ = read(dmcAddress_);
-            dmcAddress_ = dmcAddress_ == 0xFFFF ? 0x8000 : dmcAddress_ + 1;
-            --dmcLeft_;
-            dmcBits_ = 8;
-        }
-        if (dmcByte_ & 1) { if (dmcLevel_ <= 125) dmcLevel_ += 2; }
-        else if (dmcLevel_ >= 2) dmcLevel_ -= 2;
-        dmcByte_ >>= 1;
-        --dmcBits_;
-    }
-    void restartSample() {
-        dmcAddress_ = uint16_t(0xC000 + dmcStart_ * 64);
-        dmcLeft_ = dmcSize_ * 16 + 1;
-    }
-
-    void apu(uint16_t at, uint8_t v) {
-        if (at < 0x4008) {
-            Pulse& p = pulse_[(at >> 2) & 1];
-            switch (at & 3) {
-                case 0: p.duty = v >> 6; p.envelope.write(v); break;
-                case 1:
-                    p.sweep = v & 0x80;
-                    p.sweepPeriod = (v >> 4) & 7;
-                    p.negate = v & 8;
-                    p.sweepShift = v & 7;
-                    p.reload = true;
-                    break;
-                case 2: p.timer = (p.timer & 0x700) | v; break;
-                default:
-                    p.timer = (p.timer & 0xFF) | (v & 7) << 8;
-                    if (p.enabled) p.length = kLengths[v >> 3];
-                    p.envelope.start = true;
-                    p.phase = 0;
-            }
-            return;
-        }
-        switch (at) {
-            case 0x4008: triangleControl_ = v & 0x80; linearValue_ = v & 0x7F; break;
-            case 0x400A: triangleTimer_ = (triangleTimer_ & 0x700) | v; break;
-            case 0x400B:
-                triangleTimer_ = (triangleTimer_ & 0xFF) | (v & 7) << 8;
-                if (triangleEnabled_) triangleLength_ = kLengths[v >> 3];
-                linearReload_ = true;
-                break;
-            case 0x400C: noiseEnvelope_.write(v); break;
-            case 0x400E: noiseShort_ = v & 0x80; noisePeriod_ = v & 15; break;
-            case 0x400F:
-                if (noiseEnabled_) noiseLength_ = kLengths[v >> 3];
-                noiseEnvelope_.start = true;
-                break;
-            case 0x4010: dmcLoop_ = v & 0x40; dmcRate_ = v & 15; break;
-            case 0x4011: dmcLevel_ = v & 127; break;
-            case 0x4012: dmcStart_ = v; break;
-            case 0x4013: dmcSize_ = v; break;
-            case 0x4015:
-                for (int i = 0; i < 2; ++i) {
-                    pulse_[i].enabled = v & (1 << i);
-                    if (!pulse_[i].enabled) pulse_[i].length = 0;
-                }
-                triangleEnabled_ = v & 4;
-                noiseEnabled_ = v & 8;
-                if (!triangleEnabled_) triangleLength_ = 0;
-                if (!noiseEnabled_) noiseLength_ = 0;
-                if (!(v & 16)) dmcLeft_ = 0;
-                else if (!dmcLeft_) restartSample();
-                break;
-            default: break;
-        }
-    }
-
     // --- memory
+    void loadDisk(int slot, int bank) {  // slot 0 is 0x6000
+        for (size_t i = 0; i < 4096; ++i) {
+            const size_t from = size_t(bank) * 4096 + i;
+            disk_[size_t(slot) * 4096 + i] = from < rom_->data.size() ? rom_->data[from] : 0;
+        }
+    }
     uint8_t read(uint16_t at) {
         if (at < 0x2000) return ram_[at & 0x7FF];
+        if (at >= 0x6000 && !disk_.empty()) return disk_[at - 0x6000];
         if (at >= 0x8000) {
             const size_t offset = size_t(bank_[(at - 0x8000) >> 12]) * 4096 + (at & 0xFFF);
             return offset < rom_->data.size() ? rom_->data[offset] : 0;
         }
         if (at >= 0x6000) return work_[at - 0x6000];
-        if (at == 0x4015)
-            return uint8_t((pulse_[0].length > 0) | (pulse_[1].length > 0) << 1 | (triangleLength_ > 0) << 2 |
-                           (noiseLength_ > 0) << 3 | (dmcLeft_ > 0) << 4);
+        if (at == 0x4015) return apu_.status();
+        if ((rom_->extra & kFds) && at >= 0x4040 && at <= 0x4092) return fds_.read(at);
+        if ((rom_->extra & kN163) && at >= 0x4800 && at < 0x5000) return n163_.read();
+        if ((rom_->extra & kMmc5) && at >= 0x5000) return mmc5_.read(at);
         return 0;
     }
     void write(uint16_t at, uint8_t v) {
+        const int extra = rom_->extra;
         if (at < 0x2000) ram_[at & 0x7FF] = v;
-        else if (at >= 0x4000 && at <= 0x4017) apu(at, v);
-        else if (at >= 0x5FF8 && at <= 0x5FFF) bank_[at - 0x5FF8] = v;
-        else if (at >= 0x6000 && at < 0x8000) work_[at - 0x6000] = v;
+        else if (at >= 0x4000 && at <= 0x4017) apu_.write(at, v);
+        else if ((extra & kFds) && at >= 0x4040 && at <= 0x408A) fds_.write(at, v);
+        else if ((extra & kN163) && at >= 0x4800 && at < 0x5000) n163_.write(v);
+        else if (at >= 0x5FF8 && at <= 0x5FFF) {
+            bank_[at - 0x5FF8] = v;
+            if (!disk_.empty()) loadDisk(2 + at - 0x5FF8, v);
+        } else if ((at == 0x5FF6 || at == 0x5FF7) && !disk_.empty()) loadDisk(at - 0x5FF6, v);
+        else if ((extra & kMmc5) && at >= 0x5000 && at < 0x5FF6) mmc5_.write(at, v);
+        else if (at >= 0x6000 && at < 0x8000 && disk_.empty()) work_[at - 0x6000] = v;
+        else if (at >= 0x6000 && at < 0xE000 && !disk_.empty()) disk_[at - 0x6000] = v;
+        else if (at >= 0x8000) {
+            if ((extra & kVrc6) && at >= 0x9000 && at < 0xC000) vrc6_.write(at, v);
+            if ((extra & kN163) && at >= 0xF800) n163_.address = v;
+            if ((extra & kS5b) && at >= 0xC000 && at < 0xE000) square_ = v & 15;
+            if ((extra & kS5b) && at >= 0xE000) s5b_.write(square_, v);
+        }
     }
 
     // --- the processor
@@ -391,26 +287,22 @@ private:
     }
 
     std::shared_ptr<const Rom> rom_;
+    std::vector<std::string> names_;
     std::array<uint8_t, 8> bank_;
     std::array<uint8_t, 0x800> ram_{};
     std::array<uint8_t, 0x2000> work_{};
+    std::vector<uint8_t> disk_;  // 0x6000 up, only for Disk System songs
     uint16_t pc_ = 0;
     uint8_t a_ = 0, x_ = 0, y_ = 0, s_ = 0xFF;
     bool carry_ = false, zero_ = false, interrupts_ = true, decimal_ = false, overflow_ = false, negative_ = false;
 
-    Pulse pulse_[2];
-    int triangleTimer_ = 0, triangleLength_ = 0, linear_ = 0, linearValue_ = 0;
-    bool triangleControl_ = false, linearReload_ = false, triangleEnabled_ = false;
-    double trianglePhase_ = 0;
-    Envelope noiseEnvelope_;
-    int noisePeriod_ = 0, noiseLength_ = 0;
-    bool noiseShort_ = false, noiseEnabled_ = false;
-    uint16_t shift_ = 1;
-    double noiseClock_ = 0, dmcClock_ = 0, frame_ = 0;
-    int dmcRate_ = 0, dmcLevel_ = 0, dmcBits_ = 0, dmcByte_ = 0, dmcStart_ = 0, dmcSize_ = 0, dmcLeft_ = 0;
-    uint16_t dmcAddress_ = 0xC000;
-    bool dmcLoop_ = false;
-    int quarters_ = 0;
+    NesApu apu_;
+    Vrc6 vrc6_;
+    FdsSound fds_;
+    Mmc5Sound mmc5_;
+    N163Sound n163_;
+    Ay8910 s5b_;
+    int square_ = 0;
 };
 
 }  // namespace
@@ -423,28 +315,33 @@ std::shared_ptr<const Module> parseNsf(const std::vector<uint8_t>& data) {
     rom->init = le16(10);
     rom->play = le16(12);
     rom->songs = std::max<int>(data[6], 1);
-    if (const int microseconds = le16(0x6E)) rom->plays = 1e6 / microseconds;
+    const bool pal = (data[0x7A] & 3) == 1;
+    if (pal) rom->clock = 1662607;
+    if (const int microseconds = le16(pal ? 0x78 : 0x6E)) rom->plays = 1e6 / microseconds;
+    rom->extra = data[0x7B] & 0x3F;
+    const bool disk = rom->extra & kFds;
     bool banked = false;
     for (int i = 0; i < 8; ++i) {
         rom->banks[i] = data[0x70 + i];
         banked = banked || rom->banks[i];
     }
-    if (data.size() == 0x80 || load < 0x8000 || data.size() > 4u << 20)
+    if (data.size() == 0x80 || load < (disk ? 0x6000 : 0x8000) || data.size() > 4u << 20)
         throw std::runtime_error("This NSF file cannot be played");
-    const size_t pad = banked ? size_t(load & 0xFFF) : size_t(load - 0x8000);
+    const uint16_t base = disk && load < 0x8000 ? 0x6000 : 0x8000;
+    const size_t pad = banked ? size_t(load & 0xFFF) : size_t(load - base);
     rom->data.assign(pad, 0);
     rom->data.insert(rom->data.end(), data.begin() + 0x80, data.end());
     rom->data.resize(std::max<size_t>((rom->data.size() + 4095) / 4096, 8) * 4096, 0);
     if (!banked)
-        for (int i = 0; i < 8; ++i) rom->banks[i] = uint8_t(i);
+        for (int i = 0; i < 8; ++i) rom->banks[i] = uint8_t(i + (base == 0x6000 ? 2 : 0));
 
     auto m = std::make_shared<Module>();
-    m->format = data[0x7B] ? "NSF (extra chip channels not played)" : "NSF";
+    m->format = rom->extra & kVrc7 ? "NSF (VRC7 channels not played)" : "NSF";
     m->title = headerText(data, 0x0E, 32);
     m->author = headerText(data, 0x2E, 32);
     m->tracks = rom->songs;
     m->firstTrack = std::clamp(data[7] - 1, 0, rom->songs - 1);
-    m->fade = true;
+    m->fade = m->guessed = true;
     m->seconds = [](int) { return kRipSeconds; };
     m->open = [rom](int rate, int track) { return std::make_unique<NsfTune>(rom, rate, track); };
     return m;

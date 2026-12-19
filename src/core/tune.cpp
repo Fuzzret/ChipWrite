@@ -68,26 +68,32 @@ void Tune::skip(double seconds, double speed) {
         render(scratch, int(std::min<int64_t>(left, 512)), speed);
 }
 
+const std::array<const char*, 9> kModuleTypes = {"mod", "xm", "s3m", "it", "nsf", "gbs", "spc", "vgm", "vgz"};
+
 bool isModuleFile(const std::string& path) {
     const auto dot = path.find_last_of('.');
     if (dot == std::string::npos) return false;
     std::string e = path.substr(dot + 1);
     for (char& c : e) c = char(std::tolower(static_cast<unsigned char>(c)));
-    return e == "mod" || e == "xm" || e == "nsf" || e == "gbs";
+    return std::find(kModuleTypes.begin(), kModuleTypes.end(), e) != kModuleTypes.end();
 }
 
 std::shared_ptr<const Module> parseModule(const std::vector<uint8_t>& data) {
     if (auto m = parseXm(data)) return m;
     if (auto m = parseNsf(data)) return m;
     if (auto m = parseGbs(data)) return m;
+    if (auto m = parseIt(data)) return m;
+    if (auto m = parseS3m(data)) return m;
+    if (auto m = parseSpc(data)) return m;
+    if (auto m = parseVgm(data)) return m;
     return parseMod(data);  // last: its signature is in the middle of the file
 }
 
-Song trackOf(std::shared_ptr<const Module> module, int track) {
+Song trackOf(std::shared_ptr<const Module> module, int track, double seconds) {
     Song song;
     song.track = std::clamp(track, 0, module->tracks - 1);
     song.title = module->title;
-    song.duration = module->seconds(song.track);
+    song.duration = module->guessed && seconds > 0 ? seconds : module->seconds(song.track);
     song.module = std::move(module);
     return song;
 }

@@ -4,6 +4,7 @@
 #include <filesystem>
 
 #include "config.hpp"
+#include "files.hpp"
 
 namespace cw {
 namespace {
@@ -30,8 +31,8 @@ std::vector<std::string> listFiles(const std::string& folder, const std::string&
     for (std::filesystem::directory_iterator it(toPath(folder), error);
          !error && it != std::filesystem::directory_iterator(); it.increment(error)) {
         if (it->path().extension() != extension) continue;
-        const std::u8string stem = it->path().stem().u8string();
-        names.emplace_back(stem.begin(), stem.end());
+        std::string stem = utf8Name(it->path().stem());
+        if (!stem.empty()) names.push_back(std::move(stem));
     }
     std::sort(names.begin(), names.end());
     return names;

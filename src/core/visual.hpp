@@ -1,6 +1,9 @@
 // Colour themes, the note list behind the piano roll, and video frames.
 #pragma once
 #include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "midi.hpp"
@@ -42,6 +45,24 @@ struct Trace {
     std::vector<float> samples;  // about -1..1; empty while silent
 };
 
+// One line of the words, in UTF-8, with the time each syllable is sung.
+struct LyricLine {
+    std::string text;
+    double start = 0, end = 0;                     // on screen
+    std::vector<std::pair<double, size_t>> sung;   // time, and the byte it begins at
+};
+std::vector<LyricLine> lyricLines(const Song& song);
+int lineAt(const std::vector<LyricLine>& lines, double time);  // the one on screen, or -1
+
+// A line as a picture. The text left of `x` at each time has been sung.
+struct SungLine {
+    Image image;  // alpha is the shape of the text
+    std::vector<std::pair<double, int>> edges;
+    int reached(double time) const;
+};
+using TextDrawer = std::function<Image(const std::string& utf8)>;
+SungLine layOut(const LyricLine& line, const TextDrawer& draw);
+
 // Everything one picture is drawn from.
 struct Scene {
     Visual style = Visual::Notes;
@@ -52,6 +73,8 @@ struct Scene {
     int sampleRate = 48000;
     const Image* background = nullptr;  // from fitBackground, same size as the picture
     const Image* title = nullptr;       // alpha is the shape of the text
+    const SungLine* lyric = nullptr;    // the line being sung
+    const SungLine* nextLyric = nullptr;
 };
 
 // The channels that have notes, lowest first.

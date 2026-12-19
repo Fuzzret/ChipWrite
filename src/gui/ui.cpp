@@ -79,8 +79,12 @@ void shortcuts(App& app) {
     if (pressed(ImGuiKey_F11)) app.deferred.push_back([&app] { setFullscreen(app, !app.fullscreen); });
     if (app.fullscreen && pressed(ImGuiKey_Escape)) app.deferred.push_back([&app] { setFullscreen(app, false); });
     if (io.KeyCtrl) {
-        if (pressed(ImGuiKey_Z, true)) undoNotes(app);
-        if (pressed(ImGuiKey_S) && p.song()) showDialog(app, Pick::SaveSong);
+        if (pressed(ImGuiKey_Y, true) || (io.KeyShift && pressed(ImGuiKey_Z, true))) redoNotes(app);
+        else if (pressed(ImGuiKey_Z, true)) undoNotes(app);
+        if (pressed(ImGuiKey_S) && p.song() && !p.song()->module) {
+            if (io.KeyShift) showDialog(app, Pick::SaveSong);
+            else saveNow(app);
+        }
         if (pressed(ImGuiKey_M)) app.deferred.push_back([&app] { setMini(app, !app.mini); });
         if (pressed(ImGuiKey_O)) showDialog(app, Pick::Open);
         if (pressed(ImGuiKey_E) && p.song() && !app.working) showDialog(app, Pick::Export);
@@ -161,6 +165,9 @@ void transport(App& app) {
     ImGui::EndDisabled();
     if (ImGui::BeginPopup("exportMenu")) {
         if (ImGui::Selectable(tr("The song as one file..."))) showDialog(app, Pick::Export);
+        ImGui::BeginDisabled(p.tune() != nullptr);
+        if (ImGui::Selectable(tr("A tracker module (.xm)..."))) showDialog(app, Pick::ExportXm);
+        ImGui::EndDisabled();
         ImGui::SeparatorText(tr("Stems: one file per channel"));
         const auto& formats = cw::exportFormats();
         for (int i = 0; i < int(formats.size()); ++i)
@@ -294,6 +301,16 @@ void moduleTab(App& app) {
         if (ImGui::ArrowButton("next", ImGuiDir_Right))
             app.deferred.push_back([&app, n = song.track + 1] { selectTrack(app, n); });
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::Checkbox(tr("Play every track"), &app.config.allTracks);
+    }
+    if (module.guessed) {
+        if (module.tracks > 1) ImGui::SameLine();
+        int seconds = int(song.duration + 0.5);
+        ImGui::SetNextItemWidth(px(110));
+        if (ImGui::InputInt(tr("Length in seconds"), &seconds, 5, 30, ImGuiInputTextFlags_EnterReturnsTrue))
+            setTrackLength(app, std::clamp(seconds, 1, 3600));
+        ImGui::SetItemTooltip(tr("This file does not say how long its songs are"));
     }
     if (!ImGui::BeginTable("module", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY))
         return;
@@ -417,6 +434,10 @@ void playlistTab(App& app) {
     ImGui::SameLine();
     if (ImGui::Button(tr("Add folder..."))) showDialog(app, Pick::AddFolder);
     ImGui::SameLine();
+    ImGui::BeginDisabled(list.empty());
+    if (ImGui::Button(tr("Save list..."))) showDialog(app, Pick::SaveList);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
     if (ImGui::Button(tr("Clear"))) list.clear();
     ImGui::SameLine();
     ImGui::Checkbox(tr("Shuffle"), &list.shuffle);
@@ -459,7 +480,7 @@ void playlistTab(App& app) {
     ImGui::BeginChild("songs");
     ImGuiListClipper clipper;
     clipper.Begin(list.size());
-    int remove = -1;
+    int remove = -1, from = -1, to = -1;
     while (clipper.Step())
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd && i < list.size(); ++i) {
             ImGui::PushID(i);
@@ -467,10 +488,24 @@ void playlistTab(App& app) {
             ImGui::SameLine();
             if (ImGui::Selectable(baseName(list.files()[i]).c_str(), i == list.current()))
                 app.deferred.push_back([&app, i] { playIndex(app, i); });
-            ImGui::SetItemTooltip("%s", list.files()[i].c_str());
+            if (ImGui::BeginDragDropSource()) {
+                ImGui::SetDragDropPayload("song", &i, sizeof i);
+                ImGui::TextUnformatted(baseName(list.files()[i]).c_str());
+                ImGui::EndDragDropSource();
+            } else {
+                ImGui::SetItemTooltip("%s", list.files()[i].c_str());
+            }
+            if (ImGui::BeginDragDropTarget()) {
+                if (const ImGuiPayload* dropped = ImGui::AcceptDragDropPayload("song")) {
+                    from = *static_cast<const int*>(dropped->Data);
+                    to = i;
+                }
+                ImGui::EndDragDropTarget();
+            }
             ImGui::PopID();
         }
     if (remove >= 0) list.remove(remove);
+    else if (from >= 0) list.move(from, to);
     ImGui::EndChild();
 }
 
@@ -500,7 +535,7 @@ void helpWindow(App& app) {
     sizeDialog(app.helpScale, 420);
     if (ImGui::Begin(tr("Help"), &app.showHelp, ImGuiWindowFlags_NoCollapse)) {
         ImGui::TextWrapped(
-            tr("Drop MIDI files, folders, an .sf2 SoundFont or a .cwpack instrument pack on the window.\n\n"
+            tr("Drop songs, folders, playlists, an .sf2 SoundFont or a .cwpack instrument pack on the window.\n\n"
             "Keyboard\n"
             "  Space            play or pause\n"
             "  Left / Right     back or forward 5 seconds\n"
@@ -514,13 +549,15 @@ void helpWindow(App& app) {
             "Double-click a Mute box to solo that channel. The Engine column gives a channel its own engine.\n\n"
             "  Ctrl+M           mini player\n"
             "  F11              full screen visualizer\n"
-            "  Ctrl+Z, Ctrl+S   undo a note edit, save the song\n"
+            "  Ctrl+Z, Ctrl+Y   undo and redo a change to the notes\n"
+            "  Ctrl+S           save the song, with Shift under another name\n"
             "  Media keys       play, skip and stop, even from another program\n\n"
             "Piano roll: click to seek, mouse wheel to zoom. Tick Edit notes (or New song) to write:\n"
             "  drag on the grid to add, drag a note to move it, its right end to stretch it\n"
             "  right-click or Delete removes, Shift+drag selects, Ctrl+A selects all\n"
             "  Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste at the play line\n"
-            "  drag in the strip below to set how hard notes are played\n"
+            "  drag in the strip below to set how hard notes are played, or draw volume, pan or pitch bend\n"
+            "  right-drag in the strip clears a drawn curve\n"
             "  Shift+wheel scrolls up and down\n\n"
             "If audio crackles, choose a larger audio buffer in Settings."));
         ImGui::Separator();
@@ -696,7 +733,12 @@ void inputSettings(App& app) {
         ImGui::EndCombo();
     }
     ImGui::TextWrapped(tr("The keyboard plays over the song, using the sound engine and instrument set you chose."));
-    ImGui::Separator();
+    ImGui::SeparatorText(tr("Recording"));
+    ImGui::Checkbox(tr("Metronome"), &app.config.metronome);
+    ImGui::SetItemTooltip(tr("Clicks on every beat of a MIDI song, and while recording. It is never exported."));
+    ImGui::SliderInt(tr("Tempo (BPM)"), &app.config.recordBpm, 40, 240);
+    ImGui::Combo(tr("Snap to the beat"), &app.config.recordSnap,
+                 tr("Keep the timing as played\0Beat\0Half beat\0Quarter beat\0Eighth of a beat\0"));
     bool recording, pending;
     {
         std::lock_guard<std::mutex> g(app.liveLock);
@@ -732,17 +774,24 @@ void audioSettings(App& app, cw::Settings& s, bool& changed) {
         ImGui::EndCombo();
     }
     ImGui::TextDisabled(tr("Sample rate and buffer apply at the next start."));
+    ImGui::SliderInt(tr("Length of console rips"), &app.config.ripSeconds, 30, 600, tr("%d s"));
+    ImGui::SetItemTooltip(tr("For NSF, GBS and SPC files that do not say how long a song is. Applies from the next song."));
     ImGui::Separator();
     if (ImGui::Button(tr("Restore all settings to defaults"))) {
         cw::Config fresh;
         fresh.soundFont = app.config.soundFont;  // files you chose are not settings
         fresh.recent = app.config.recent;
         fresh.midiDevice = app.config.midiDevice;
+        fresh.songPresets = app.config.songPresets;
+        fresh.trackLengths = app.config.trackLengths;
         app.config = fresh;
         s = fresh.synth;
         changed = true;
         app.restyle = true;
         app.player.loop = false;
+        app.player.speed = 1;
+        app.hasStash = false;  // what came before a song's own preset was reset too
+        setLanguage(fresh.language);
         for (int i = 0; i < cw::kChannels; ++i) app.player.synth.setChannelEngine(i, -1);
     }
 }
@@ -841,8 +890,8 @@ void discardDialog(App& app) {
     if (!ImGui::IsPopupOpen(tr("Unsaved notes"))) ImGui::OpenPopup(tr("Unsaved notes"));
     if (!ImGui::BeginPopupModal(tr("Unsaved notes"), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::TextUnformatted(tr("The notes you edited have not been saved."));
-    if (ImGui::Button(tr("Save as..."))) {
-        showDialog(app, Pick::SaveSong);
+    if (ImGui::Button(canSaveNow(app) ? tr("Save") : tr("Save as..."))) {
+        saveNow(app);
         app.afterDiscard = nullptr;
         ImGui::CloseCurrentPopup();
     }

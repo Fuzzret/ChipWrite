@@ -1,5 +1,5 @@
-// Music that brings its own instruments and player: tracker modules (MOD, XM)
-// and console rips (NSF, GBS). A Song holds one in place of MIDI events.
+// Music that brings its own instruments and player: tracker modules (MOD, XM,
+// S3M, IT) and console rips (NSF, GBS, SPC, VGM). A Song holds one in place of MIDI events.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -62,10 +62,13 @@ struct Module {
     std::string format, title, author;
     int tracks = 1, firstTrack = 0;  // console rips hold several songs
     bool fade = false;               // fade out at the end; they would loop for ever
+    bool guessed = false;            // `seconds` is only a default: the file does not say
     std::function<double(int track)> seconds;
     std::function<std::unique_ptr<Tune>(int rate, int track)> open;
 };
 
+// Extensions of the files parseModule reads, lower case without the dot.
+extern const std::array<const char*, 9> kModuleTypes;
 bool isModuleFile(const std::string& utf8Path);
 // Null if the data is none of these formats; throws std::runtime_error if it
 // is one but cannot be played.
@@ -76,5 +79,9 @@ std::shared_ptr<const Module> parseMod(const std::vector<uint8_t>& data);
 std::shared_ptr<const Module> parseXm(const std::vector<uint8_t>& data);
 std::shared_ptr<const Module> parseNsf(const std::vector<uint8_t>& data);
 std::shared_ptr<const Module> parseGbs(const std::vector<uint8_t>& data);
+std::shared_ptr<const Module> parseS3m(const std::vector<uint8_t>& data);
+std::shared_ptr<const Module> parseIt(const std::vector<uint8_t>& data);
+std::shared_ptr<const Module> parseSpc(const std::vector<uint8_t>& data);
+std::shared_ptr<const Module> parseVgm(const std::vector<uint8_t>& data);
 
 }  // namespace cw

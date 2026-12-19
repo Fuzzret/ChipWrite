@@ -100,6 +100,18 @@ void paste(App& app) {
     app.player.seek(end);  // so pasting again follows on
 }
 
+// Puts the selected notes, or all of the channel's, on the grid.
+void snapNotes(App& app) {
+    static constexpr double kSteps[] = {0.25, 1, 0.5, 0.25};
+    pushUndo(app);
+    const bool selection = anySelected(app);
+    if (!selection)
+        for (auto& n : app.notes) n.selected = n.channel == app.editChannel;
+    cw::quantize(app.notes, *app.player.song(), kSteps[app.snap], true);
+    if (!selection) unselect(app);
+    commitNotes(app);
+}
+
 void editKeys(App& app) {
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantTextInput || app.dragNote >= 0) return;
@@ -167,6 +179,14 @@ void songBar(App& app) {
     if (ImGui::Button(tr("Undo"))) undoNotes(app);
     ImGui::EndDisabled();
     ImGui::SameLine();
+    ImGui::BeginDisabled(app.redo.empty());
+    if (ImGui::Button(tr("Redo"))) redoNotes(app);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canSaveNow(app) || !app.dirty);
+    if (ImGui::Button(tr("Save"))) saveNow(app);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
     if (ImGui::Button(tr("Save as..."))) showDialog(app, Pick::SaveSong);
     if (app.dirty) {
         ImGui::SameLine();
@@ -185,6 +205,8 @@ void songBar(App& app) {
         const float wanted = std::clamp(app.tempoEntry, 20.0f, 400.0f);
         pushUndo(app);
         const double factor = bpm / wanted;
+        p.loopFrom *= factor;
+        p.loopTo *= factor;
         replaceSong(app, cw::withTempo(*p.song(), wanted));
         for (auto& n : app.notes) {
             n.start = float(n.start * factor);
@@ -219,6 +241,93 @@ void songBar(App& app) {
     ImGui::BeginDisabled(p.loopTo <= p.loopFrom);
     if (ImGui::Button(tr("Clear loop"))) p.loopFrom = p.loopTo = 0;
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Snap notes"))) snapNotes(app);
+    ImGui::SetItemTooltip(tr("Moves the selected notes, or all on this channel, to the nearest grid line"));
+    ImGui::SameLine();
+    ImGui::Checkbox(tr("Metronome"), &app.config.metronome);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(px(120));
+    ImGui::Combo("##strip", &app.strip, tr("Velocity\0Volume\0Expression\0Pan\0Modulation\0Pitch bend\0"));
+    ImGui::SetItemTooltip(tr("What the strip below the notes shows and changes"));
+}
+
+// The strip below the roll, showing one controller of the channel. Drawing with
+// the mouse replaces that stretch; with the right button it is cleared.
+void curveStrip(App& app, ImVec2 base, float width, float height, float keys, double left, double seconds) {
+    auto& p = app.player;
+    const cw::Theme t = app.theme();
+    const cw::Curve curve = cw::Curve(app.strip - 1);
+    const int most = cw::curveMost(curve), middle = curve == cw::Curve::Pan || curve == cw::Curve::Bend ? (most + 1) / 2 : 0;
+    const float lane = width - keys;
+    auto x = [&](double time) { return base.x + keys + float((time - left) / seconds) * lane; };
+    auto y = [&](int value) { return base.y + height * (1 - float(value) / float(most)); };
+
+    ImGui::InvisibleButton("curve", ImVec2(width, height), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    if (ImGui::IsItemActivated()) {
+        app.drawn.clear();
+        app.erasing = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+    }
+    if (ImGui::IsItemActive()) {
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const double time = std::clamp(left + double(mouse.x - base.x - keys) / lane * seconds, 0.0, p.duration());
+        int value = std::clamp(int((base.y + height - mouse.y) / height * float(most) + 0.5f), 0, most);
+        if (middle && std::abs(value - middle) < most / 24) value = middle;  // easy to bring back to the centre
+        // Going back over what was just drawn draws it again.
+        const bool forward = app.drawn.size() < 2 || app.drawn.back().time >= app.drawn.front().time;
+        while (!app.drawn.empty() && app.drawn.size() > 1 &&
+               (forward ? app.drawn.back().time >= time : app.drawn.back().time <= time) && !app.erasing)
+            app.drawn.pop_back();
+        if (app.drawn.empty() || std::abs(app.drawn.back().time - time) > 1e-4) app.drawn.push_back({time, value});
+        else app.drawn.back().value = value;
+    }
+    else if (!ImGui::IsItemDeactivated()) app.drawn.clear();  // given up: another tab or song
+    if (ImGui::IsItemDeactivated() && !app.drawn.empty()) {
+        auto points = app.drawn;
+        std::stable_sort(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
+        const double from = points.front().time, to = points.back().time;
+        std::vector<cw::CurvePoint> filled;  // the mouse skips, so the line between is filled in
+        if (!app.erasing)
+            for (size_t i = 0; i < points.size(); ++i) {
+                if (i) {
+                    const auto &a = points[i - 1], &b = points[i];
+                    const int steps = std::clamp(int((b.time - a.time) / 0.02), 1, 2000);
+                    for (int k = 1; k < steps; ++k)
+                        filled.push_back({a.time + (b.time - a.time) * k / steps, a.value + (b.value - a.value) * k / steps});
+                }
+                filled.push_back(points[i]);
+            }
+        filled.erase(std::unique(filled.begin(), filled.end(), [](const auto& a, const auto& b) { return a.value == b.value; }),
+                     filled.end());
+        pushUndo(app);
+        replaceSong(app, cw::withCurve(*p.song(), app.editChannel, curve, from, to, filled));
+        app.drawn.clear();
+    }
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(base, ImVec2(base.x + width, base.y + height), true);
+    draw->AddRectFilled(base, ImVec2(base.x + width, base.y + height), ink(cw::mix(t.background, t.text, 0.05f)));
+    if (middle) draw->AddLine(ImVec2(base.x + keys, y(middle)), ImVec2(base.x + width, y(middle)), ink(t.text, 50), px(1));
+    const uint32_t color = cw::channelColor(app.editChannel, t);
+    float at = base.x + keys, level = y(cw::curveDefault(curve));
+    auto step = [&](float to) {
+        draw->AddRectFilled(ImVec2(at, std::min(level, middle ? y(middle) : base.y + height)),
+                            ImVec2(to, std::max(level, middle ? y(middle) : base.y + height)), ink(color, 70));
+        draw->AddLine(ImVec2(at, level), ImVec2(to, level), ink(color), px(1.5f));
+    };
+    for (const auto& point : cw::curvePoints(*p.song(), app.editChannel, curve)) {
+        if (point.time > left + seconds) break;
+        const float to = std::max(x(point.time), base.x + keys);
+        if (to > at) step(to);
+        at = to;
+        level = y(point.value);
+    }
+    step(base.x + width);
+    for (size_t i = 1; i < app.drawn.size(); ++i)
+        draw->AddLine(ImVec2(x(app.drawn[i - 1].time), app.erasing ? base.y + height / 2 : y(app.drawn[i - 1].value)),
+                      ImVec2(x(app.drawn[i].time), app.erasing ? base.y + height / 2 : y(app.drawn[i].value)),
+                      ink(t.text), px(2));
+    draw->PopClipRect();
 }
 
 }  // namespace
@@ -239,6 +348,7 @@ void rollTab(App& app) {
         return;
     }
     if (app.editing) editKeys(app);
+    if (!app.editing || !app.strip) app.drawn.clear();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float velocityHeight = app.editing ? px(56) : 0;
     const ImVec2 size(std::max(px(100), ImGui::GetContentRegionAvail().x),
@@ -292,6 +402,7 @@ void rollTab(App& app) {
             app.notes[hit].selected = !app.notes[hit].selected;
         } else if (click && atMouse >= 0) {
             pushUndo(app);
+            app.dragNew = hit < 0;
             if (hit >= 0) {
                 if (!app.notes[hit].selected) {
                     unselect(app);
@@ -348,7 +459,16 @@ void rollTab(App& app) {
             }
         } else {
             app.dragNote = -1;
-            commitNotes(app);
+            // A click that only selected a note is not a change to the song.
+            const auto same = [](const cw::Note& a, const cw::Note& b) {
+                return a.start == b.start && a.end == b.end && a.key == b.key;
+            };
+            static const std::vector<cw::Note> kNone;
+            const auto& before = app.undo.empty() ? kNone : app.undo.back().notes;
+            if (!app.dragNew && !app.undo.empty() && std::equal(before.begin(), before.end(), app.notes.begin(), app.notes.end(), same))
+                app.undo.pop_back();
+            else
+                commitNotes(app);
         }
     }
 
@@ -362,7 +482,7 @@ void rollTab(App& app) {
     if (p.loopTo > p.loopFrom)
         draw->AddRectFilled(ImVec2(x(p.loopFrom), origin.y), ImVec2(x(p.loopTo), origin.y + size.y), ink(t.accent, 40));
     if (app.editing) {
-        if (const double step = gridStep(app, std::max(0.0, now)); step > 0)
+        if (const double step = gridStep(app, std::max(0.0, now)); step > 0 && step / seconds * lane >= 3)  // closer lines would be a blur
             for (double at = snapped(app, std::max(0.0, left)); at < left + seconds; at += step)
                 draw->AddLine(ImVec2(x(at), origin.y), ImVec2(x(at), origin.y + size.y), ink(t.text, 30), px(1));
         // Where the song ends.
@@ -404,6 +524,10 @@ void rollTab(App& app) {
     // How hard each note is played: one bar per note of the channel.
     const ImVec2 base = ImGui::GetCursorScreenPos();
     const float height = std::max(px(20), velocityHeight - ImGui::GetStyle().ItemSpacing.y);
+    if (app.strip > 0) {
+        curveStrip(app, base, size.x, height, keys, left, seconds);
+        return;
+    }
     ImGui::InvisibleButton("velocity", ImVec2(size.x, height));
     if (ImGui::IsItemActivated()) pushUndo(app);
     if (ImGui::IsItemActive()) {

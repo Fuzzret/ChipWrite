@@ -8,13 +8,18 @@
 namespace cw {
 namespace {
 
+// The data stopped in the middle of something.
+struct CutOff : std::runtime_error {
+    CutOff() : std::runtime_error("MIDI data ends unexpectedly") {}
+};
+
 struct Reader {
     const uint8_t* p;
     const uint8_t* end;
 
     bool done() const { return p >= end; }
     uint8_t byte() {
-        if (p >= end) throw std::runtime_error("MIDI data ends unexpectedly");
+        if (p >= end) throw CutOff();
         return *p++;
     }
     uint32_t be(int bytes) {
@@ -32,7 +37,7 @@ struct Reader {
         throw std::runtime_error("Invalid variable-length number");
     }
     std::vector<uint8_t> take(size_t n) {
-        if (n > size_t(end - p)) throw std::runtime_error("MIDI data ends unexpectedly");
+        if (n > size_t(end - p)) throw CutOff();
         std::vector<uint8_t> out(p, p + n);
         p += n;
         return out;
@@ -46,6 +51,7 @@ struct Raw {
     uint32_t tempo;    // microseconds per quarter note, or 0
     std::string lyric;
     bool isLyric;
+    bool end = false;  // of a track
 };
 
 }  // namespace
@@ -72,6 +78,7 @@ Song parseMidi(const std::vector<uint8_t>& data) {
     Song song;
     std::vector<Raw> raw;
     int order = 0;
+    bool cut = false;
     uint64_t trackStart = 0;  // format 2 plays its tracks one after another
 
     for (uint32_t t = 0; t < trackCount && size_t(file.end - file.p) >= 8;) {
@@ -85,7 +92,8 @@ Song parseMidi(const std::vector<uint8_t>& data) {
 
         uint64_t tick = trackStart;
         uint8_t running = 0, port = 0;
-        while (!track.done()) {
+        // A file that was cut short plays as far as it goes.
+        try { while (!track.done()) {
             tick += track.varlen();
             uint8_t status = track.byte();
             if (status < 0x80) {
@@ -99,7 +107,12 @@ Song parseMidi(const std::vector<uint8_t>& data) {
             if (status == 0xFF) {
                 const uint8_t type = track.byte();
                 const auto body = track.take(track.varlen());
-                if (type == 0x2F) break;
+                if (type == 0x2F) {  // may come after a rest, which is part of the song
+                    r.event.status = 0;
+                    r.end = true;
+                    raw.push_back(std::move(r));
+                    break;
+                }
                 if (type == 0x51 && body.size() == 3) {
                     r.tempo = body[0] << 16 | body[1] << 8 | body[2];
                 } else if (type == 0x05) {
@@ -130,9 +143,12 @@ Song parseMidi(const std::vector<uint8_t>& data) {
             } else {
                 throw std::runtime_error("Unexpected system message in track");
             }
+        } } catch (const CutOff&) {
+            cut = true;
         }
         if (format == 2) trackStart = tick;
     }
+    if (cut && raw.empty()) throw CutOff();
 
     std::sort(raw.begin(), raw.end(), [](const Raw& a, const Raw& b) {
         return a.tick != b.tick ? a.tick < b.tick : a.order < b.order;
@@ -150,12 +166,13 @@ Song parseMidi(const std::vector<uint8_t>& data) {
         perTick = 0.5 / division;  // 120 BPM until told otherwise
     }
 
-    double time = 0;
+    double time = 0, last = 0;
     uint64_t lastTick = 0;
     song.timeBase = smpte ? 0 : int(division);
     for (auto& r : raw) {
         time += double(r.tick - lastTick) * perTick;
         lastTick = r.tick;
+        if (!r.end) last = time;
         if (r.tempo && !smpte) {
             perTick = r.tempo * 1e-6 / division;
             song.tempos.push_back({time, 6e7 / r.tempo});
@@ -167,7 +184,8 @@ Song parseMidi(const std::vector<uint8_t>& data) {
             song.events.push_back(std::move(r.event));
         }
     }
-    song.duration = time;
+    // Some files end their tracks minutes after the music; that is not a rest.
+    song.duration = time - last > 30 ? last : time;
     return song;
 }
 

@@ -1,5 +1,7 @@
 #include "visual.hpp"
 
+#include "text.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -111,6 +113,9 @@ struct Canvas {
 };
 
 // Falling notes over a keyboard.
+// Where the piano keys begin under the falling notes.
+int keyboardTop(int width, int height) { return height - std::min(height / 8, width / 6); }
+
 void drawNotes(Canvas& c, const Scene& scene, const Theme& theme) {
     const std::vector<Note>& notes = *scene.notes;
     // Show the range the song uses, at least four octaves.
@@ -121,7 +126,7 @@ void drawNotes(Canvas& c, const Scene& scene, const Theme& theme) {
     const int middle = (low + high) / 2, span = std::clamp(high - low + 5, 48, 128);
     low = std::clamp(middle - span / 2, 0, 128 - span);
     const double key = double(c.width) / span;
-    const int height = c.height, keyboard = height - std::min(height / 8, c.width / 6);
+    const int height = c.height, keyboard = keyboardTop(c.width, height);
     const double window = 3.0;  // seconds visible above the keyboard
     auto x = [&](int k) { return int(std::lround((k - low) * key)); };
     auto black = [](int k) { const int n = k % 12; return n == 1 || n == 3 || n == 6 || n == 8 || n == 10; };
@@ -234,6 +239,117 @@ void drawSpectrum(Canvas& c, const Scene& scene, const Theme& theme, std::vector
 
 }  // namespace
 
+std::vector<LyricLine> lyricLines(const Song& song) {
+    std::vector<LyricLine> lines;
+    LyricLine line;
+    auto finish = [&] {
+        while (!line.text.empty() && line.text.back() == ' ') line.text.pop_back();
+        if (!line.text.empty()) lines.push_back(std::move(line));
+        line = {};
+    };
+    for (const Lyric& l : song.lyrics) {
+        const std::string text = toUtf8(l.text);
+        if (text.empty() || text[0] == '@') continue;  // karaoke files keep notes about themselves this way
+        if (!line.sung.empty() && l.time - line.sung.back().first > 6) finish();
+        bool fresh = true;  // a new syllable
+        for (const unsigned char ch : text) {
+            if (ch == '\r' || ch == '\n' || ch == '/' || ch == '\\') {
+                finish();
+                fresh = true;
+                continue;
+            }
+            if (ch < 32 || (ch == ' ' && line.text.empty())) continue;
+            // A line that never ends is broken at a word.
+            if (ch == ' ' && line.text.size() > 44) {
+                finish();
+                fresh = true;
+                continue;
+            }
+            if (fresh) line.sung.push_back({l.time, line.text.size()});
+            fresh = false;
+            line.text += char(ch);
+        }
+    }
+    finish();
+    for (size_t i = 0; i < lines.size(); ++i) {
+        LyricLine& l = lines[i];
+        l.sung.erase(std::remove_if(l.sung.begin(), l.sung.end(), [&](const auto& s) { return s.second >= l.text.size(); }),
+                     l.sung.end());
+        const double lead = 1.0;  // shown a little before it is sung
+        l.start = l.sung.front().first - lead;
+        if (i) l.start = std::max(l.start, std::min(lines[i - 1].sung.back().first + 0.3, l.sung.front().first));
+        if (i) lines[i - 1].end = std::min(lines[i - 1].end, l.start);
+        l.end = l.sung.back().first + 4;
+    }
+    return lines;
+}
+
+int lineAt(const std::vector<LyricLine>& lines, double time) {
+    const auto after = std::upper_bound(lines.begin(), lines.end(), time,
+                                        [](double t, const LyricLine& l) { return t < l.start; });
+    if (after == lines.begin() || (after - 1)->end <= time) return -1;
+    return int(after - lines.begin()) - 1;
+}
+
+int SungLine::reached(double time) const {
+    for (size_t i = edges.size(); i-- > 0;) {
+        if (edges[i].first > time) continue;
+        if (i + 1 == edges.size()) return edges[i].second;
+        const double part = (time - edges[i].first) / std::max(1e-6, edges[i + 1].first - edges[i].first);
+        return edges[i].second + int((edges[i + 1].second - edges[i].second) * part);
+    }
+    return 0;
+}
+
+SungLine layOut(const LyricLine& line, const TextDrawer& draw) {
+    SungLine out;
+    out.image = draw(line.text);
+    for (const auto& [time, at] : line.sung) {
+        // Each syllable is wiped over in at most half a second.
+        if (!out.edges.empty() && time - out.edges.back().first > 0.5) {
+            const double begun = out.edges.back().first;
+            out.edges.push_back({begun + 0.5, at ? draw(line.text.substr(0, at)).width : 0});
+        }
+        out.edges.push_back({time, at ? std::min(draw(line.text.substr(0, at)).width, out.image.width) : 0});
+    }
+    if (!out.edges.empty()) out.edges.push_back({out.edges.back().first + 0.5, out.image.width});
+    return out;
+}
+
+namespace {
+
+void drawLyric(Canvas& c, const SungLine& line, double time, int top, float strength, const Theme& theme) {
+    const Image& image = line.image;
+    const int left = (c.width - image.width) / 2, sung = line.reached(time);
+    for (int y = 0; y < image.height; ++y) {
+        const int py = top + y;
+        if (py < 0 || py >= c.height) continue;
+        for (int x = std::max(0, -left); x < image.width && left + x < c.width; ++x) {
+            const uint32_t alpha = image.pixels[size_t(y) * image.width + x] >> 24;
+            if (!alpha) continue;
+            uint32_t& out = c.pixels[size_t(py) * c.width + left + x];
+            out = mix(out, x < sung ? theme.meter : theme.text, alpha / 255.0f * strength);
+        }
+    }
+}
+
+void drawLyrics(Canvas& c, const Scene& scene, const Theme& theme) {
+    const SungLine *now = scene.lyric, *next = scene.nextLyric;
+    const int height = now && now->image.height ? now->image.height : next ? next->image.height : 0;
+    if (!height) return;
+    const int floor = scene.style == Visual::Notes ? keyboardTop(c.width, c.height) : c.height - c.height / 20;
+    const int top = floor - height * 11 / 4;  // clear of the piano keys
+    for (int y = std::max(0, top - height / 4); y < std::min(c.height, top + height * 9 / 4 + height / 4); ++y)
+        for (int x = 0; x < c.width; ++x) {  // a band behind, so it reads over anything
+            uint32_t& out = c.pixels[size_t(y) * c.width + x];
+            out = mix(out, theme.background, 0.72f);
+        }
+    if (now) drawLyric(c, *now, scene.time, top, 1, theme);
+    if (next) drawLyric(c, *next, -1e9, top + height * 5 / 4, 0.5f, theme);
+}
+
+}  // namespace
+
 void drawScene(std::vector<uint32_t>& pixels, int width, int height, const Scene& scene, const Theme& theme,
                std::vector<float>& bars) {
     if (width <= 0 || height <= 0) return;
@@ -262,6 +378,7 @@ void drawScene(std::vector<uint32_t>& pixels, int width, int height, const Scene
                 out = mix(out, theme.text, alpha / 255.0f);
             }
     }
+    drawLyrics(c, s, theme);
     c.box(0, 0, scene.duration > 0 ? int(width * std::clamp(scene.time / scene.duration, 0.0, 1.0)) : 0,
           std::max(3, height / 180), theme.accent);
 }

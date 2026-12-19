@@ -1,5 +1,6 @@
 #include "config.hpp"
 
+#include "files.hpp"
 #include "visual.hpp"
 
 #include <charconv>
@@ -117,13 +118,23 @@ Config loadConfig(const std::string& utf8Path) {
         else if (key == "repeat" && n >= 0 && n <= 2) c.repeat = n;
         else if (key == "checkupdates" && n >= 0) c.checkUpdates = n != 0;
         else if (key == "mididevice") c.midiDevice = value;
+        else if (key == "ripseconds") number(value, c.ripSeconds, 10, 3600);
+        else if (key == "alltracks" && n >= 0) c.allTracks = n != 0;
+        else if (key == "tracklength" && c.trackLengths.size() < 5000) c.trackLengths.push_back(value);
+        else if (key == "metronome" && n >= 0) c.metronome = n != 0;
+        else if (key == "recordbpm") number(value, c.recordBpm, 20, 400);
+        else if (key == "recordsnap" && n >= 0 && n <= 4) c.recordSnap = n;
+        else if (key == "videofps" && (n == 30 || n == 60)) c.videoFps = n;
+        else if (key == "videolyrics" && n >= 0) c.videoLyrics = n != 0;
         else if (key == "liveprogram" && n >= 0 && n <= 127) c.liveProgram = n;
     }
     return c;
 }
 
-bool saveConfig(const Config& c, const std::string& utf8Path) {
-    std::ofstream out(toPath(utf8Path), std::ios::trunc);
+bool saveConfig(const Config& c, const std::string& utf8Path) { return replaceFile(utf8Path, configText(c)); }
+
+std::string configText(const Config& c) {
+    std::ostringstream out;
     auto put = [&out](const char* key, double v) {
         char text[32];
         const auto r = std::to_chars(text, text + sizeof text, v);
@@ -192,8 +203,15 @@ bool saveConfig(const Config& c, const std::string& utf8Path) {
     text("mididevice", c.midiDevice);
     put("liveprogram", c.liveProgram);
     put("checkupdates", c.checkUpdates);
-    out.flush();
-    return bool(out);
+    put("ripseconds", c.ripSeconds);
+    put("alltracks", c.allTracks);
+    for (const auto& t : c.trackLengths) text("tracklength", t);
+    put("metronome", c.metronome);
+    put("recordbpm", c.recordBpm);
+    put("recordsnap", c.recordSnap);
+    put("videofps", c.videoFps);
+    put("videolyrics", c.videoLyrics);
+    return out.str();
 }
 
 }  // namespace cw

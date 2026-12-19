@@ -4,8 +4,11 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <locale>
 #include <map>
+#include <sstream>
 
+#include "files.hpp"
 #include "midi.hpp"
 #include "playlist.hpp"
 
@@ -13,11 +16,6 @@ namespace cw {
 namespace {
 
 std::filesystem::path toPath(const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
-
-std::string fromPath(const std::filesystem::path& p) {
-    const std::u8string s = p.u8string();
-    return std::string(s.begin(), s.end());
-}
 
 bool before(const LibraryTrack& a, const std::string& path) { return a.path < path; }
 
@@ -89,15 +87,15 @@ bool Library::load(const std::string& utf8Path) {
 }
 
 bool Library::save(const std::string& utf8Path) const {
-    std::ofstream out(toPath(utf8Path), std::ios::binary | std::ios::trunc);
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
     for (const auto& f : folders)
         if (f.find_first_of("\r\n") == std::string::npos) out << "folder|" << f << '\n';
     for (const auto& t : tracks)
         if (t.path.find_first_of("\r\n") == std::string::npos)
             out << "song|" << std::to_string(int(t.seconds + 0.5f)) << '|' << std::to_string(t.plays) << '|'
                 << int(t.favourite) << '|' << int(t.present) << '|' << t.path << '\n';
-    out.flush();
-    return bool(out);
+    return replaceFile(utf8Path, out.str());
 }
 
 std::vector<FoundSong> scanFolders(const std::vector<std::string>& folders, const Library& known,
@@ -113,16 +111,11 @@ std::vector<FoundSong> scanFolders(const std::vector<std::string>& folders, cons
             if (keepGoing && !keepGoing()) return {};
             std::error_code ignored;
             if (!it->is_regular_file(ignored)) continue;
-            std::string path;
-            try {
-                path = fromPath(it->path());
-            } catch (const std::exception&) {
-                continue;  // a name that is not valid text
-            }
+            const std::string path = utf8Name(it->path());
             if (!isSongFile(path)) continue;
             const auto had = lengths.find(path);
             float seconds = had != lengths.end() ? had->second : 0;
-            if (had == lengths.end() && it->file_size(ignored) < 4u << 20) {
+            if (had == lengths.end() && it->file_size(ignored) < 32u << 20) {
                 try {
                     seconds = float(loadSongFile(path).duration);
                 } catch (const std::exception&) {

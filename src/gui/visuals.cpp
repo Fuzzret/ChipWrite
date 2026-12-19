@@ -26,6 +26,35 @@ const cw::Image& titleFor(App& app, int width, int height) {
     return app.title;
 }
 
+cw::TextDrawer lyricDrawer(int width, int height) {
+    return [width, size = std::min(width, height) / 15](const std::string& text) {
+        cw::Image made;
+        if (!shell::renderText(text, width * 19 / 20, size, made.pixels, made.width, made.height)) return cw::Image{};
+        return made;
+    };
+}
+
+// The words being sung, laid out again only when the line changes.
+void addLyrics(App& app, cw::Scene& scene, std::shared_ptr<const cw::Song> song, int width, int height) {
+    if (!app.config.videoLyrics || !song) return;
+    if (song != app.wordsOf) {
+        app.words = cw::lyricLines(*song);
+        app.wordsOf = song;
+        app.lineKey.clear();
+    }
+    const int at = cw::lineAt(app.words, scene.time);
+    if (at < 0) return;
+    const std::string key = std::to_string(at) + " " + std::to_string(width) + " " + std::to_string(height);
+    if (key != app.lineKey) {
+        const cw::TextDrawer draw = lyricDrawer(width, height);
+        app.line = cw::layOut(app.words[size_t(at)], draw);
+        app.nextLine = at + 1 < int(app.words.size()) ? cw::layOut(app.words[size_t(at) + 1], draw) : cw::SungLine{};
+        app.lineKey = key;
+    }
+    scene.lyric = &app.line;
+    scene.nextLyric = &app.nextLine;
+}
+
 // Gathers what the picture needs while the lock is held, and draws it after.
 void showPicture(App& app, ImVec2 size, int width, int height) {
     if (width < 16 || height < 16) return;
@@ -63,7 +92,7 @@ void showPicture(App& app, ImVec2 size, int width, int height) {
         scene.sound.resize(kScope);
         for (int i = 0; i < kScope; ++i) scene.sound[i] = app.scope[(app.scopePos + i) % kScope];
     }
-    app.deferred.push_back([&app, scene = std::move(scene), theme, width, height]() mutable {
+    app.deferred.push_back([&app, scene = std::move(scene), theme, width, height, song = p.sharedSong()]() mutable {
         if (app.background.width && (app.fitted.width != width || app.fitted.height != height ||
                                      app.fittedColor != theme.background)) {
             app.fitted = cw::fitBackground(app.background, width, height, theme);
@@ -73,6 +102,7 @@ void showPicture(App& app, ImVec2 size, int width, int height) {
         if (app.background.width) scene.background = &app.fitted;
         const cw::Image& title = titleFor(app, width, height);
         if (title.width) scene.title = &title;
+        addLyrics(app, scene, song, width, height);
         cw::drawScene(app.pixels, width, height, scene, theme, app.bars);
         SDL_UpdateTexture(app.picture, nullptr, app.pixels.data(), width * 4);
     });
@@ -92,6 +122,8 @@ cw::VideoLook videoLook(App& app, int width, int height) {
     look.style = cw::Visual(app.config.visual);
     look.background = app.background;
     look.title = titleFor(app, width, height);
+    look.fps = app.config.videoFps;
+    if (app.config.videoLyrics) look.text = lyricDrawer(width, height);
     return look;
 }
 
@@ -150,6 +182,11 @@ void visualsTab(App& app) {
     ImGui::SetNextItemWidth(px(280));
     if (ImGui::InputTextWithHint("##title", tr("Title shown in the video"), title, sizeof title))
         app.config.videoTitle = title;
+    ImGui::SameLine();
+    bool smooth = app.config.videoFps == 60;
+    if (ImGui::Checkbox(tr("60 fps"), &smooth)) app.config.videoFps = smooth ? 60 : 30;
+    ImGui::SameLine();
+    ImGui::Checkbox(tr("Show lyrics"), &app.config.videoLyrics);
     ImGui::SameLine();
     if (ImGui::Button(tr("Background..."))) showDialog(app, Pick::Background);
     if (app.background.width) {

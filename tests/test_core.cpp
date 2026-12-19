@@ -1,4 +1,5 @@
 // Behaviour checks for the engine, measured on rendered samples.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -8,7 +9,10 @@
 #include <vector>
 
 #include "config.hpp"
+#include "files.hpp"
+#include "inflate.hpp"
 #include "library.hpp"
+#include "metronome.hpp"
 #include "pack.hpp"
 #include "player.hpp"
 #include "tune.hpp"
@@ -18,6 +22,7 @@
 #include "skin.hpp"
 #include "text.hpp"
 #include "update.hpp"
+#include "xmwrite.hpp"
 
 using namespace cw;
 
@@ -502,6 +507,12 @@ static void video() {
     try {
         CHECK(exportVideo(t.song(), Synth(48000), builtinTheme(0), path.string(), 320, 240));
         CHECK(std::filesystem::file_size(path) > 8000);
+        const auto slow = std::filesystem::file_size(path);
+        VideoLook look;
+        look.fps = 60;
+        look.text = [](const std::string&) { return Image{40, 10, std::vector<uint32_t>(400, 0xFFFFFFFF)}; };
+        CHECK(exportVideo(t.song(), Synth(48000), builtinTheme(0), path.string(), 320, 240, {}, look));
+        CHECK(std::filesystem::file_size(path) > slow / 2);
         std::filesystem::remove(path);
     } catch (const std::exception& e) {
         ++failures;
@@ -843,11 +854,156 @@ static std::vector<uint8_t> tinyGbs() {
     return d;
 }
 
+static void put16(std::vector<uint8_t>& d, size_t at, int v) { d[at] = uint8_t(v); d[at + 1] = uint8_t(v >> 8); }
+static void put32(std::vector<uint8_t>& d, size_t at, int v) { put16(d, at, v); put16(d, at + 2, v >> 16); }
+static void putText(std::vector<uint8_t>& d, size_t at, const std::string& s) { std::copy(s.begin(), s.end(), d.begin() + std::ptrdiff_t(at)); }
+
+// The same tune as tinyMod for Scream Tracker: C-4 on a 32-sample square.
+static std::vector<uint8_t> tinyS3m() {
+    std::vector<uint8_t> d(0x200, 0);
+    putText(d, 0, "tiny");
+    putText(d, 0x2C, "SCRM");
+    put16(d, 0x20, 2);  // orders, samples, patterns
+    put16(d, 0x22, 1);
+    put16(d, 0x24, 1);
+    put16(d, 0x28, 0x1320);
+    put16(d, 0x2A, 2);  // unsigned samples
+    d[0x30] = 64;
+    d[0x31] = 6;
+    d[0x32] = 125;
+    d[0x33] = 0xB0;
+    std::fill(d.begin() + 0x41, d.begin() + 0x60, uint8_t(255));
+    d[0x61] = 255;  // end of the order list
+    put16(d, 0x62, 0x10);
+    put16(d, 0x64, 0x18);
+    d[0x100] = 1;
+    put16(d, 0x10E, 0x1E);
+    put32(d, 0x110, 32);
+    put32(d, 0x118, 32);
+    d[0x11C] = 64;
+    d[0x11F] = 1;
+    put32(d, 0x120, 8363);
+    const std::vector<uint8_t> row = {0x20, 0x40, 1, 0};
+    std::copy(row.begin(), row.end(), d.begin() + 0x182);
+    for (size_t i = 0; i < 32; ++i) d[0x1E0 + i] = uint8_t(i < 16 ? 228 : 28);
+    return d;
+}
+
+// And for Impulse Tracker, with an instrument, an envelope and a packed sample.
+static std::vector<uint8_t> tinyIt() {
+    std::vector<uint8_t> d(0x600, 0);
+    putText(d, 0, "IMPMtiny");
+    for (size_t at : {0x20u, 0x22u, 0x24u, 0x26u}) put16(d, at, 1);
+    put16(d, 0x2A, 0x214);
+    put16(d, 0x2C, 1 | 4 | 8);
+    d[0x30] = 128;
+    d[0x31] = 48;
+    d[0x32] = 6;
+    d[0x33] = 125;
+    std::fill(d.begin() + 0x40, d.begin() + 0x80, uint8_t(32));
+    std::fill(d.begin() + 0x80, d.begin() + 0xC0, uint8_t(64));
+    put32(d, 0xC1, 0x100);
+    put32(d, 0xC5, 0x400);
+    put32(d, 0xC9, 0x500);
+    putText(d, 0x100, "IMPI");
+    d[0x118] = 128;
+    d[0x119] = 128;
+    for (size_t n = 0; n < 120; ++n) d[0x140 + n * 2] = uint8_t(n), d[0x141 + n * 2] = 1;
+    d[0x230] = 1 | 4;  // an envelope that sustains at its first point
+    d[0x231] = 2;
+    d[0x236] = 64;
+    put16(d, 0x23A, 20);
+    putText(d, 0x400, "IMPS");
+    d[0x411] = 64;
+    d[0x412] = 1 | 8 | 16;
+    d[0x413] = 64;
+    d[0x42E] = 1;
+    put32(d, 0x430, 32);
+    put32(d, 0x438, 32);
+    put32(d, 0x43C, 8363);
+    put32(d, 0x448, 0x580);
+    put16(d, 0x500, 5);
+    put16(d, 0x502, 64);
+    const std::vector<uint8_t> row = {0x81, 3, 60, 1, 0};
+    std::copy(row.begin(), row.end(), d.begin() + 0x508);
+    // 100, then 15 times no change, then -200, then no change; narrow where it can be.
+    size_t bit = 0x582 * 8;
+    auto bits = [&](int v, int n) {
+        for (int i = 0; i < n; ++i, ++bit) d[bit / 8] |= uint8_t((v >> i & 1) << (bit & 7));
+    };
+    bits(0x107, 9);  // to 8 bits
+    bits(100, 8);
+    bits(125, 8);  // to 2 bits
+    for (int i = 0; i < 15; ++i) bits(0, 2);
+    bits(2, 2);  // back to 8
+    bits(6, 3);
+    bits(56, 8);
+    bits(125, 8);
+    for (int i = 0; i < 15; ++i) bits(0, 2);
+    put16(d, 0x580, int(bit / 8 + 1 - 0x582));
+    return d;
+}
+
+// A Mega Drive log: 440 Hz on the square-wave chip, or on an FM channel.
+static std::vector<uint8_t> tinyVgm(bool fm) {
+    std::vector<uint8_t> d(0x40, 0);
+    putText(d, 0, "Vgm ");
+    put32(d, 8, 0x150);
+    put32(d, 0x0C, fm ? 0 : 3579545);
+    put32(d, 0x2C, fm ? 7670453 : 0);
+    put32(d, 0x34, 0x0C);
+    put32(d, 0x18, 44100 * 3);
+    auto reg = [&](int at, int v) { d.insert(d.end(), {0x52, uint8_t(at), uint8_t(v)}); };
+    if (fm) {
+        reg(0xB0, 7);  // all four operators heard; three are turned down
+        reg(0xB4, 0xC0);
+        reg(0x30, 1);
+        for (int op : {0x44, 0x48, 0x4C}) reg(op, 127);
+        reg(0x40, 0);
+        reg(0x50, 31);
+        reg(0x80, 0x0F);
+        reg(0xA4, 4 << 3 | 1083 >> 8);
+        reg(0xA0, 1083 & 255);
+        reg(0x28, 0xF0);
+    } else {
+        for (int v : {0x80 | (254 & 15), 254 >> 4, 0x90, 0xBF, 0xDF, 0xFF}) d.insert(d.end(), {0x50, uint8_t(v)});
+    }
+    for (int i = 0; i < 3; ++i) d.insert(d.end(), {0x61, 0x44, 0xAC});  // a second each
+    d.push_back(0x66);
+    return d;
+}
+
+// A sound-unit snapshot whose program copies a table into the sound chip.
+static std::vector<uint8_t> tinySpc() {
+    std::vector<uint8_t> d(0x10200, 0);
+    putText(d, 0, "SNES-SPC700 Sound File Data v0.30");
+    d[0x23] = 26;
+    putText(d, 0x2E, "tiny");
+    putText(d, 0xA9, "3");
+    d[0x26] = 0x02;  // starts at 0x200
+    d[0x2B] = 0xEF;
+    const size_t ram = 0x100;
+    const std::vector<uint8_t> code = {0xCD, 0x00, 0xF5, 0x00, 0x05, 0x30, 0x0A, 0xC4, 0xF2, 0x3D,
+                                       0xF5, 0x00, 0x05, 0xC4, 0xF3, 0x3D, 0x2F, 0xF0, 0x2F, 0xFE};
+    std::copy(code.begin(), code.end(), d.begin() + std::ptrdiff_t(ram + 0x200));
+    const std::vector<uint8_t> table = {0x0C, 127, 0x1C, 127, 0x00, 127, 0x01, 127, 0x02, 1802 & 255, 0x03, 1802 >> 8,
+                                        0x07, 127, 0x5D, 3,   0x6C, 0x20, 0x4C, 1, 0xFF};
+    std::copy(table.begin(), table.end(), d.begin() + std::ptrdiff_t(ram + 0x500));
+    put16(d, ram + 0x300, 0x400);
+    put16(d, ram + 0x302, 0x400);
+    d[ram + 0x400] = 0xC0;  // two blocks of 16: high, then low, for ever
+    d[ram + 0x409] = 0xC3;
+    for (size_t i = 1; i < 9; ++i) d[ram + 0x400 + i] = 0x77, d[ram + 0x409 + i] = 0x99;
+    return d;
+}
+
 static void modules() {
     struct Case { std::vector<uint8_t> data; const char* format; double hz; };
     // MOD: 8287 Hz class clock / 32 samples; XM C-4: 8363 / 32.
     for (const Case& c : {Case{tinyMod(), "MOD", 261.3}, Case{tinyXm(), "XM", 261.3},
-                          Case{tinyNsf(), "NSF", 440}, Case{tinyGbs(), "GBS", 440}}) {
+                          Case{tinyNsf(), "NSF", 440}, Case{tinyGbs(), "GBS", 440},
+                          Case{tinyS3m(), "S3M", 261.3}, Case{tinyIt(), "IT", 261.3}, Case{tinySpc(), "SPC", 440},
+                          Case{tinyVgm(false), "VGM", 440.4}, Case{tinyVgm(true), "VGM", 440.1}}) {
         const auto module = parseModule(c.data);
         CHECK(module && module->format == c.format);
         if (!module) continue;
@@ -886,7 +1042,7 @@ static void modules() {
     CHECK(!parseModule(std::vector<uint8_t>(2000, 7)));
     // Random damage must not crash the readers or players.
     uint32_t random = 12345;
-    for (const auto& data : {tinyMod(), tinyXm(), tinyNsf(), tinyGbs()})
+    for (const auto& data : {tinyMod(), tinyXm(), tinyNsf(), tinyGbs(), tinyS3m(), tinyIt(), tinySpc(), tinyVgm(false), tinyVgm(true)})
         for (int round = 0; round < 200; ++round) {
             std::vector<uint8_t> bad = data;
             for (int k = 0; k < 8; ++k) {
@@ -898,6 +1054,422 @@ static void modules() {
             } catch (const std::exception&) {
             }
         }
+}
+
+// The sound chips a cartridge could add to the NES, each at about 440 Hz.
+static void cartridgeChips() {
+    struct Case { int chip; std::vector<std::pair<int, int>> writes; double hz; };
+    std::vector<std::pair<int, int>> disk = {{0x4089, 0x80}}, namco = {{0xF800, 0x80}};
+    for (int i = 0; i < 64; ++i) disk.push_back({0x4040 + i, i < 32 ? 63 : 0});
+    for (auto w : {std::pair{0x4089, 0}, {0x4080, 0xA0}, {0x4087, 0x80}, {0x4082, 0x07}, {0x4083, 0x04}}) disk.push_back(w);
+    for (int i = 0; i < 16; ++i) namco.push_back({0x4800, i < 8 ? 0xFF : 0});  // a wave of 32 steps
+    const int step = int(440 * 15.0 * 65536 * 32 / 1789773);
+    namco.push_back({0xF800, 0x80 | 0x78});
+    for (int v : {step & 255, 0, step >> 8 & 255, 0, (256 - 32) | step >> 16, 0, 0, 0x0F}) namco.push_back({0x4800, v});
+    const std::vector<Case> cases = {
+        {1, {{0x9000, 0x7F}, {0x9001, 253}, {0x9002, 0x80}}, 440},                                   // VRC6
+        {4, disk, 440.1},                                                                             // Disk System
+        {8, {{0x5015, 1}, {0x5000, 0xBF}, {0x5002, 253}, {0x5003, 8}}, 440},                         // MMC5
+        {16, namco, 440},                                                                             // Namco
+        {32, {{0xC000, 7}, {0xE000, 0x3E}, {0xC000, 0}, {0xE000, 127}, {0xC000, 8}, {0xE000, 15}}, 440.4}};  // 5B
+    for (const Case& c : cases) {
+        std::vector<uint8_t> d(0x80, 0);
+        const char magic[] = {'N', 'E', 'S', 'M', 0x1A, 1, 1, 1};
+        std::copy(magic, magic + 8, d.begin());
+        d[9] = d[11] = d[13] = 0x80;
+        d[0x7B] = uint8_t(c.chip);
+        for (const auto& [at, v] : c.writes) d.insert(d.end(), {0xA9, uint8_t(v), 0x8D, uint8_t(at), uint8_t(at >> 8)});
+        put16(d, 12, 0x8000 + int(d.size() - 0x80));
+        d.push_back(0x60);
+        const auto module = parseModule(d);
+        CHECK(module != nullptr);
+        if (!module) continue;
+        const auto [loud, hz] = listen(*module->open(48000, 0), 0.5);
+        if (loud < 0.02 || std::abs(hz - c.hz) > c.hz * 0.03) {
+            ++failures;
+            std::printf("FAIL cartridge chip %d: level %.4f, %.1f Hz\n", c.chip, loud, hz);
+        }
+    }
+}
+
+static void compressedFiles() {
+    const std::vector<uint8_t> packed = {
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 37, 151, 75, 118, 196, 32, 12, 4, 47, 228, 5, 32, 64, 210, 227, 52,
+        120, 108, 223, 255, 8, 169, 38, 59, 133, 96, 104, 244, 173, 41, 87, 89, 245, 242, 213, 175, 119, 229,
+        85, 199, 170, 243, 170, 191, 213, 198, 213, 108, 217, 188, 218, 94, 61, 47, 171, 107, 246, 203, 98,
+        69, 189, 236, 91, 181, 148, 171, 207, 85, 91, 189, 250, 179, 106, 239, 215, 232, 124, 152, 215, 184,
+        87, 205, 121, 205, 182, 26, 39, 204, 228, 156, 121, 121, 89, 45, 242, 114, 95, 214, 250, 229, 47, 199,
+        214, 43, 198, 234, 156, 18, 191, 213, 123, 189, 210, 86, 143, 126, 229, 94, 163, 229, 181, 235, 26,
+        62, 175, 29, 107, 114, 202, 254, 214, 228, 175, 123, 46, 231, 127, 247, 179, 156, 157, 191, 190, 130,
+        239, 126, 247, 74, 78, 121, 218, 74, 206, 124, 18, 101, 92, 241, 242, 164, 194, 141, 175, 175, 90, 17,
+        240, 190, 72, 229, 164, 143, 215, 53, 228, 125, 191, 85, 13, 181, 181, 152, 196, 119, 140, 189, 234,
+        224, 53, 181, 86, 222, 193, 137, 181, 6, 70, 104, 133, 231, 58, 143, 175, 141, 7, 7, 190, 168, 141,
+        39, 39, 174, 169, 214, 87, 43, 156, 91, 237, 94, 173, 202, 113, 93, 15, 47, 236, 233, 60, 221, 10, 95,
+        13, 30, 223, 11, 231, 12, 199, 25, 58, 121, 188, 171, 77, 173, 204, 177, 154, 107, 207, 196, 223, 161,
+        175, 220, 86, 75, 157, 227, 123, 217, 57, 57, 234, 178, 170, 187, 34, 228, 61, 246, 196, 183, 204,
+        164, 39, 231, 178, 46, 133, 249, 224, 81, 157, 188, 251, 50, 215, 43, 246, 189, 44, 244, 174, 187, 45,
+        75, 189, 244, 78, 220, 157, 10, 109, 89, 93, 190, 168, 63, 98, 110, 67, 43, 47, 33, 192, 91, 245, 33,
+        36, 19, 247, 213, 135, 160, 56, 254, 172, 47, 97, 145, 127, 235, 75, 96, 10, 254, 174, 31, 161, 193,
+        11, 24, 177, 134, 17, 143, 250, 125, 107, 176, 251, 106, 101, 174, 161, 120, 181, 242, 16, 62, 173,
+        212, 190, 70, 178, 167, 213, 123, 205, 194, 87, 173, 53, 66, 202, 57, 173, 37, 9, 197, 201, 56, 105,
+        205, 193, 93, 205, 156, 48, 115, 123, 179, 119, 205, 64, 79, 235, 99, 121, 65, 97, 235, 63, 66, 175,
+        147, 135, 45, 231, 61, 24, 123, 249, 224, 93, 109, 214, 229, 206, 75, 219, 140, 229, 201, 219, 219,
+        252, 72, 82, 157, 236, 115, 69, 195, 63, 205, 31, 114, 5, 143, 181, 32, 105, 38, 62, 108, 113, 175, 8,
+        37, 119, 146, 56, 242, 115, 203, 92, 124, 173, 116, 47, 43, 241, 20, 134, 147, 83, 68, 167, 109, 10,
+        35, 136, 87, 187, 135, 18, 95, 71, 223, 63, 37, 154, 214, 126, 100, 80, 233, 218, 246, 35, 133, 202,
+        212, 151, 79, 85, 250, 233, 176, 135, 36, 170, 231, 252, 135, 44, 170, 77, 87, 190, 164, 17, 73, 199,
+        190, 151, 60, 170, 83, 194, 62, 170, 135, 8, 115, 222, 119, 171, 170, 184, 131, 240, 99, 25, 47, 178,
+        66, 90, 183, 193, 35, 173, 146, 216, 188, 75, 245, 232, 74, 101, 92, 97, 149, 228, 54, 121, 199, 26,
+        250, 172, 227, 48, 107, 39, 193, 241, 161, 25, 250, 44, 113, 171, 25, 250, 122, 197, 211, 214, 171,
+        178, 94, 119, 116, 244, 225, 25, 173, 161, 175, 7, 33, 34, 37, 40, 5, 206, 198, 66, 223, 48, 2, 73,
+        186, 97, 41, 182, 54, 209, 55, 66, 107, 142, 190, 121, 246, 57, 250, 166, 233, 219, 64, 223, 60, 231,
+        133, 171, 31, 232, 142, 64, 159, 159, 123, 19, 125, 222, 165, 37, 127, 170, 41, 233, 219, 232, 243,
+        148, 230, 141, 190, 56, 239, 184, 235, 41, 52, 214, 110, 244, 197, 121, 239, 141, 190, 44, 242, 193,
+        111, 170, 250, 228, 151, 159, 234, 80, 137, 111, 15, 250, 82, 254, 179, 135, 74, 44, 85, 189, 234,
+        165, 20, 139, 252, 108, 47, 181, 88, 28, 223, 219, 71, 49, 158, 120, 216, 71, 53, 86, 171, 90, 163,
+        28, 171, 226, 214, 11, 245, 168, 75, 176, 40, 200, 166, 248, 246, 106, 234, 100, 106, 119, 117, 99,
+        41, 15, 122, 171, 212, 118, 213, 190, 22, 88, 202, 150, 222, 62, 44, 158, 121, 117, 155, 42, 120, 238,
+        232, 246, 96, 81, 171, 23, 45, 6, 75, 153, 215, 59, 250, 120, 26, 223, 14, 244, 13, 229, 103, 31, 167,
+        77, 158, 150, 138, 190, 161, 44, 238, 19, 125, 84, 10, 251, 166, 218, 133, 114, 189, 59, 250, 112, 26,
+        231, 57, 250, 78, 69, 244, 64, 159, 15, 252, 215, 3, 125, 174, 186, 233, 137, 62, 60, 201, 183, 137,
+        190, 80, 117, 245, 252, 212, 131, 117, 199, 70, 95, 170, 6, 251, 70, 95, 14, 226, 214, 111, 244, 165,
+        42, 181, 223, 183, 26, 15, 241, 237, 63, 90, 71, 81, 204, 251, 47, 177, 82, 107, 79, 81, 55, 210, 190,
+        135, 102, 78, 127, 228, 219, 135, 126, 222, 212, 27, 250, 59, 212, 162, 116, 199, 251, 195, 82, 7,
+        233, 31, 67, 196, 170, 180, 124, 180, 52, 83, 159, 25, 133, 158, 102, 200, 194, 162, 169, 157, 110,
+        52, 10, 93, 13, 71, 176, 86, 213, 214, 212, 179, 70, 165, 175, 13, 211, 112, 105, 52, 182, 161, 206,
+        54, 218, 173, 233, 193, 29, 52, 31, 44, 245, 191, 97, 232, 155, 20, 54, 67, 168, 168, 1, 226, 103, 58,
+        18, 214, 196, 247, 163, 163, 47, 20, 143, 49, 134, 186, 34, 49, 26, 3, 125, 161, 142, 59, 38, 250, 18,
+        249, 88, 91, 173, 146, 248, 14, 175, 26, 77, 186, 195, 3, 171, 159, 181, 15, 43, 180, 47, 230, 234,
+        85, 61, 126, 196, 179, 84, 80, 156, 151, 157, 166, 122, 238, 200, 27, 171, 235, 222, 221, 176, 52, 47,
+        198, 166, 247, 90, 147, 190, 155, 230, 107, 154, 42, 227, 118, 205, 61, 221, 113, 171, 253, 106, 246,
+        140, 31, 253, 183, 167, 222, 251, 163, 1, 15, 77, 168, 241, 208, 129, 135, 203, 47, 207, 86, 119, 214,
+        29, 47, 250, 230, 148, 255, 94, 244, 185, 38, 221, 120, 209, 231, 248, 233, 26, 31, 250, 92, 211, 112,
+        124, 143, 134, 42, 119, 208, 198, 150, 138, 187, 98, 161, 47, 145, 117, 81, 186, 88, 154, 168, 179,
+        38, 205, 157, 122, 100, 108, 23, 44, 197, 124, 54, 167, 207, 151, 179, 246, 98, 105, 42, 79, 27, 88,
+        169, 111, 237, 199, 156, 214, 220, 158, 221, 52, 177, 117, 71, 103, 68, 152, 38, 251, 28, 204, 8, 11,
+        180, 204, 193, 144, 232, 154, 253, 115, 156, 41, 129, 230, 57, 25, 19, 227, 208, 193, 100, 78, 144,
+        216, 172, 57, 131, 98, 138, 31, 166, 223, 88, 19, 31, 204, 104, 76, 17, 17, 6, 41, 47, 28, 208, 29,
+        137, 190, 160, 181, 98, 161, 143, 20, 98, 95, 162, 143, 162, 229, 219, 141, 190, 196, 109, 88, 63,
+        230, 141, 226, 49, 111, 195, 34, 167, 176, 246, 82, 226, 176, 239, 7, 204, 48, 151, 249, 246, 39, 194,
+        40, 196, 119, 254, 62, 177, 134, 238, 120, 230, 154, 118, 214, 158, 7, 235, 236, 123, 251, 153, 86,
+        124, 251, 50, 201, 250, 57, 239, 99, 148, 141, 115, 199, 199, 44, 27, 186, 215, 11, 195, 108, 74, 139,
+        23, 166, 217, 148, 62, 47, 140, 51, 151, 102, 7, 174, 230, 121, 135, 3, 88, 100, 1, 111, 115, 32, 75,
+        169, 203, 62, 64, 107, 166, 124, 224, 130, 173, 148, 95, 28, 224, 242, 34, 95, 57, 208, 197, 153, 130,
+        41, 184, 11, 183, 136, 167, 64, 47, 175, 242, 179, 67, 95, 156, 132, 239, 29, 0, 243, 19, 15, 135,
+        193, 220, 20, 35, 250, 167, 166, 38, 113, 115, 72, 204, 187, 98, 233, 192, 152, 15, 197, 215, 225, 49,
+        63, 189, 221, 65, 50, 106, 86, 107, 80, 153, 79, 229, 134, 3, 102, 238, 202, 23, 135, 205, 220, 149,
+        67, 14, 158, 249, 201, 43, 135, 208, 60, 148, 107, 14, 164, 209, 198, 165, 5, 78, 139, 162, 156, 116,
+        80, 45, 138, 242, 212, 69, 107, 135, 192, 28, 96, 139, 170, 124, 118, 152, 45, 154, 114, 220, 193,
+        182, 104, 202, 123, 7, 220, 194, 84, 11, 14, 186, 197, 169, 15, 7, 222, 152, 222, 242, 31, 248, 22,
+        67, 117, 228, 0, 92, 12, 213, 86, 64, 112, 184, 15, 223, 7, 8, 23, 174, 120, 4, 12, 199, 208, 32, 70,
+        1, 196, 69, 168, 86, 3, 138, 139, 80, 253, 6, 24, 23, 169, 154, 14, 56, 46, 79, 157, 7, 32, 151, 69,
+        181, 31, 144, 92, 86, 245, 131, 0, 229, 178, 170, 71, 112, 207, 82, 195, 228, 60, 96, 46, 15, 151, 5,
+        52, 7, 2, 234, 94, 112, 46, 187, 122, 78, 192, 115, 217, 213, 135, 2, 160, 203, 161, 222, 20, 16, 93,
+        158, 126, 21, 32, 93, 78, 245, 48, 230, 212, 74, 133, 6, 43, 176, 212, 235, 2, 170, 203, 80, 255, 195,
+        157, 139, 86, 172, 59, 224, 186, 76, 245, 201, 0, 236, 56, 67, 205, 51, 64, 187, 90, 170, 58, 106, 0,
+        119, 85, 117, 203, 145, 247, 63, 249, 30, 160, 22, 252, 154, 26, 114, 128, 120, 152, 234, 210, 1, 228,
+        49, 177, 212, 186, 227, 17, 198, 116, 245, 243, 120, 196, 49, 39, 248, 241, 10, 100, 166, 58, 127,
+        188, 135, 100, 52, 14, 226, 19, 202, 184, 102, 68, 0, 124, 80, 141, 6, 71, 124, 223, 225, 107, 110,
+        195, 107, 152, 169, 17, 147, 229, 57, 176, 131, 178, 172, 226, 153, 162, 97, 148, 160, 31, 80, 173, 9,
+        197, 163, 196, 64, 122, 26, 103, 203, 212, 44, 195, 159, 152, 166, 1, 151, 38, 94, 239, 154, 122, 9,
+        4, 98, 106, 20, 38, 24, 40, 138, 215, 109, 128, 32, 196, 164, 161, 73, 157, 203, 212, 36, 77, 96, 176,
+        10, 209, 57, 1, 28, 4, 164, 52, 115, 115, 138, 189, 14, 220, 229, 20, 124, 165, 166, 51, 175, 94, 10,
+        47, 97, 77, 176, 144, 18, 212, 28, 167, 54, 100, 106, 184, 103, 220, 231, 183, 130, 110, 203, 127, 2,
+        211, 106, 10, 193, 76, 108, 144, 91, 12, 214, 5, 12, 185, 5, 97, 67, 20, 145, 91, 63, 49, 230, 185,
+        77, 152, 216, 166, 120, 35, 197, 137, 205, 5, 33, 41, 80, 68, 184, 244, 138, 20, 91, 8, 87, 82, 168,
+        216, 14, 195, 164, 88, 209, 138, 192, 38, 5, 139, 2, 12, 246, 138, 22, 129, 61, 121, 71, 184, 168,
+        159, 0, 156, 43, 94, 180, 3, 125, 41, 96, 52, 19, 65, 109, 17, 163, 117, 97, 213, 22, 50, 218, 16,
+        107, 109, 49, 35, 173, 129, 8, 109, 65, 163, 29, 42, 219, 135, 26, 93, 168, 182, 15, 54, 134, 248,
+        109, 31, 110, 76, 65, 221, 254, 7, 71, 145, 222, 62, 228, 120, 198, 194, 62, 232, 168, 15, 49, 197,
+        142, 237, 236, 61, 240, 216, 68, 143, 91, 244, 72, 57, 234, 220, 113, 126, 25, 42, 39, 183, 248, 81,
+        93, 147, 85, 1, 36, 131, 94, 202, 68, 144, 12, 50, 233, 21, 66, 118, 23, 187, 110, 49, 100, 63, 32,
+        184, 5, 145, 36, 125, 106, 21, 189, 202, 89, 246, 10, 35, 71, 17, 15, 111, 113, 228, 168, 242, 217,
+        22, 72, 142, 67, 206, 123, 159, 31, 115, 242, 239, 22, 74, 210, 153, 241, 250, 22, 75, 242, 17, 177,
+        216, 130, 73, 102, 16, 17, 218, 162, 201, 113, 226, 182, 133, 147, 99, 138, 219, 183, 120, 82, 35,
+        135, 189, 207, 1, 94, 17, 254, 134, 40, 43, 202, 201, 135, 253, 230, 250, 3, 171, 136, 100, 178, 57,
+        15, 0, 0};
+    std::string expected;
+    char item[32];
+    for (int i = 0; i < 400; ++i) std::snprintf(item, sizeof item, "%d,%x;", i * i, i * 7), expected += item;
+    const auto out = gunzip(packed);
+    CHECK(std::string(out.begin(), out.end()) == expected);
+    auto refused = [](const std::vector<uint8_t>& d, size_t most) {
+        try { gunzip(d, most); } catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    CHECK(refused(packed, 100));  // too large for the limit
+    for (size_t n = 0; n < packed.size() - 8; n += 13) CHECK(refused({packed.begin(), packed.begin() + std::ptrdiff_t(n)}, 1 << 20));
+}
+
+
+// One check for each bug that was found in version 0.7.0.
+static void regressions() {
+    {   // A note keeps its own program after an edit, wherever its time rounds to.
+        Track t;
+        t.at(0, {0xFF, 0x51, 3, 0x07, 0x53, 0x11});
+        for (int i = 0; i < 200; ++i) t.at(i ? 37 : 0, {0xC0, i % 100 + 1}).at(0, {0x90, 60, 100}).at(40, {0x80, 60, 0});
+        const auto song = t.song();
+        const Song edited = withNotes(*song, songNotes(*song)), back = parseMidi(writeMidi(edited));
+        for (const Song* s : {&edited, &back}) {
+            int program = 0, count = 0, wrong = 0;
+            for (const Event& e : s->events) {
+                if ((e.status & 0xF0) == 0xC0) program = e.d1;
+                if ((e.status & 0xF0) == 0x90 && e.d2) wrong += program != count++ % 100 + 1;
+            }
+            CHECK(count == 200 && wrong == 0);
+            CHECK(std::is_sorted(s->events.begin(), s->events.end(), [](const Event& a, const Event& b) { return a.time < b.time; }));
+        }
+    }
+    {   // Sample offset 9xx counts on the note that first uses it.
+        auto d = tinyMod();
+        be16(d, 0);
+        d[20 + 22] = 0x01;  // one unlooped sample of 512 bytes, loud only in its second half
+        d[20 + 23] = 0x00;
+        d[20 + 28] = 0;
+        d[20 + 29] = 1;
+        d.resize(1084 + 1024);
+        for (int i = 0; i < 512; ++i) d.push_back(uint8_t(i < 256 ? 0 : i / 16 % 2 ? 100 : -100));
+        d[1084 + 2] = 0x19;
+        d[1084 + 3] = 0x01;
+        const auto tune = parseModule(d)->open(48000, 0);
+        CHECK(listen(*tune, 0.02).first > 0.02);
+    }
+    {   // The start-up that players may count on: all channels cleared and on.
+        auto d = tinyNsf();
+        for (size_t i = 0x80; i < d.size(); ++i)  // take out the program's own write to 0x4015
+            if (d[i] == 0x8D && d[i + 1] == 0x15) d[i] = 0xAD;
+        CHECK(listen(*parseModule(d)->open(48000, 0), 0.5).first > 0.05);
+    }
+    {   // Stems of a module carry its own channel names.
+        std::filesystem::remove_all("stem-test");
+        std::filesystem::create_directories("stem-test");
+        auto module = parseModule(tinyNsf());
+        auto song = std::make_shared<const Song>(trackOf(module, 0, 0.2));
+        CHECK(exportStems(song, Synth(8000), "stem-test", "x", "wav") == 5);
+        CHECK(std::filesystem::exists("stem-test/x - ch03 Triangle.wav"));
+        std::filesystem::remove_all("stem-test");
+    }
+    {   // Cancelling works while the loudness is measured, and leaves no file.
+        Track t;
+        t.at(0, {0x90, 69, 100}).at(960 * 60, {0x80, 69, 0});
+        Synth source(48000);
+        Settings s = source.settings();
+        s.normalize = true;
+        source.setSettings(s);
+        int calls = 0;
+        auto cancel = [&](double) { return ++calls < 3; };
+        CHECK(!exportAudio(t.song(), source, "cancel-test.wav", cancel) && calls == 3);
+        calls = 0;
+        CHECK(exportStems(t.song(), source, ".", "cancel-test", "wav", cancel) == 0 && calls == 3);
+        CHECK(!std::filesystem::exists("cancel-test.wav"));
+        double last = 0;
+        bool rising = true;
+        Track brief;
+        brief.at(0, {0x90, 69, 100}).at(960, {0x80, 69, 0});
+        CHECK(exportAudio(brief.song(), source, "cancel-test.wav", [&](double p) { rising &= p >= last && p <= 1; last = p; return true; }));
+        CHECK(rising && last > 0.3);  // past the measuring part
+        std::filesystem::remove("cancel-test.wav");
+    }
+    {   // Removing the playing song carries on with the one after it.
+        Playlist list;
+        for (int i = 0; i < 5; ++i) list.add(std::to_string(i) + ".mid");
+        list.select(2);
+        list.remove(2);
+        CHECK(list.current() == -1 && list.started());
+        CHECK(list.next(true) == 2 && list.files()[2] == "3.mid");
+        list.remove(2);
+        list.remove(0);  // and the gap moves with the list
+        CHECK(list.next(true) == 1 && list.files()[1] == "4.mid");
+        list.remove(1);
+        CHECK(list.next(true) == -1);  // it was the last
+        CHECK(list.previous() == 0);
+        list.clear();
+        for (int i = 0; i < 5; ++i) list.add(std::to_string(i) + ".mid");
+        list.select(1);
+        list.move(1, 3);
+        CHECK(list.current() == 3 && list.files()[3] == "1.mid" && list.files()[1] == "2.mid");
+        list.move(4, 0);
+        CHECK(list.current() == 4 && list.files()[0] == "4.mid" && list.size() == 5);
+    }
+#ifdef _WIN32
+    {   // A file name that is not valid text is skipped, not a crash.
+        std::filesystem::create_directories("odd-test");
+        const wchar_t odd[] = {L'o', L'd', L'd', L'-', wchar_t(0xD800), L'.', L'm', L'i', L'd', 0};
+        std::ofstream(std::filesystem::path("odd-test") / odd) << "x";
+        std::ofstream("odd-test/good.mid") << "x";
+        Playlist list;
+        CHECK(list.add("odd-test") == 1);
+        CHECK(listFiles("odd-test", ".mid").size() == 1);
+        std::filesystem::remove_all("odd-test");
+    }
+#endif
+    {   // Files cut short keep what they have; a rest at the end is kept too.
+        Track t;
+        t.at(0, {0x90, 60, 100}).at(960, {0x80, 60, 0}).at(0, {0x90, 64, 100}).at(960, {0x80, 64, 0});
+        std::vector<uint8_t> f = {'M','T','h','d',0,0,0,6,0,0,0,1,0x01,0xE0,'M','T','r','k',0,0,1,0};
+        f.insert(f.end(), t.bytes.begin(), t.bytes.end());
+        for (size_t n = f.size(); n > f.size() - 9; --n) {
+            const Song song = parseMidi({f.begin(), f.begin() + std::ptrdiff_t(n)});
+            CHECK(!song.events.empty() && song.duration >= 1);
+        }
+        bool refused = false;
+        try { parseMidi({f.begin(), f.begin() + 23}); } catch (const std::runtime_error&) { refused = true; }
+        CHECK(refused);
+
+        Track rest;
+        rest.at(0, {0x90, 60, 100}).at(480, {0x80, 60, 0}).at(1440, {0xFF, 0x01, 0});
+        rest.at(0, {0xFF, 0x2F, 0});
+        CHECK(std::abs(rest.song()->duration - 2) < 1e-9);
+        Track far;  // an end mark minutes away is a mistake, not a rest
+        far.at(0, {0x90, 60, 100}).at(480, {0x80, 60, 0}).at(960 * 300, {0xFF, 0x2F, 0});
+        CHECK(std::abs(far.song()->duration - 0.5) < 1e-9);
+    }
+}
+
+static void listsAndSettings() {
+    std::filesystem::remove_all("m3u-test");
+    std::filesystem::create_directories("m3u-test/sub");
+    std::ofstream("m3u-test/a.mid") << "x";
+    std::ofstream("m3u-test/list.m3u8", std::ios::binary) << "\xEF\xBB\xBF#EXTM3U\r\n#EXTINF:1,A\r\na.mid\r\nsub\\b.xm\r\nnotes.txt\r\n";
+    Playlist list;
+    CHECK(list.add("m3u-test/list.m3u8") == 2);
+    CHECK(list.size() == 2 && std::filesystem::exists(list.files()[0]));
+    CHECK(writeM3u(list.files(), "m3u-test/out.m3u8"));
+    std::ifstream in("m3u-test/out.m3u8");
+    std::string line;
+    std::getline(in, line);
+    CHECK(line == "#EXTM3U");
+    CHECK(list.add("m3u-test/missing.m3u") == 0);
+    in.close();
+
+    CHECK(replaceFile("m3u-test/x.txt", "one") && replaceFile("m3u-test/x.txt", "two"));
+    const auto text = readFile("m3u-test/x.txt");
+    CHECK(std::string(text.begin(), text.end()) == "two" && !std::filesystem::exists("m3u-test/x.txt.new"));
+    CHECK(!replaceFile("m3u-test/none/x.txt", "x"));
+
+    Config c;
+    c.ripSeconds = 200;
+    c.allTracks = false;
+    c.trackLengths = {"90|3|x.nsf"};
+    c.metronome = true;
+    c.recordBpm = 96;
+    c.recordSnap = 2;
+    c.videoFps = 60;
+    c.videoLyrics = false;
+    CHECK(saveConfig(c, "m3u-test/c.ini"));
+    const Config d = loadConfig("m3u-test/c.ini");
+    CHECK(d.ripSeconds == 200 && !d.allTracks && d.trackLengths == c.trackLengths && d.metronome && d.recordBpm == 96);
+    CHECK(d.recordSnap == 2 && d.videoFps == 60 && !d.videoLyrics);
+    std::filesystem::remove_all("m3u-test");
+}
+
+static void timeAndCurves() {
+    Track t;  // 120, then 60 beats a minute after two beats
+    t.at(0, {0xC0, 5}).at(960, {0xFF, 0x51, 3, 0x0F, 0x42, 0x40}).at(1920, {0x90, 60, 1}).at(1, {0x80, 60, 0});
+    const auto song = t.song();
+    CHECK(std::abs(beatsAt(*song, 1) - 2) < 1e-9 && std::abs(beatsAt(*song, 3) - 4) < 1e-9);
+    for (double beat : {0.5, 2.0, 3.25, 5.0}) CHECK(std::abs(beatsAt(*song, secondsAt(*song, beat)) - beat) < 1e-9);
+
+    std::vector<Note> notes = {{0.52f, 0.6f, 0, 60, 9}, {2.1f, 2.5f, 0, 60, 9, true}};
+    quantize(notes, *song, 0.5, true);
+    CHECK(notes[0].start == 0.52f && std::abs(notes[1].start - 2.0f) < 1e-5f && std::abs(notes[1].end - 2.4f) < 1e-5f);
+    quantize(notes, *song, 0.5);
+    CHECK(std::abs(notes[0].start - 0.5f) < 1e-5f);
+
+    // The click: one on each beat and none between.
+    Metronome clicks;
+    std::vector<float> sound(48000 * 2);
+    clicks.mix(sound.data(), 24000, *song, 0, 1, 48000);  // in two parts, as it plays
+    clicks.mix(sound.data() + 48000, 24000, *song, 0.5, 1, 48000);
+    auto level = [&](double at) {
+        float peak = 0;
+        for (size_t i = size_t(at * 48000); i < size_t((at + 0.02) * 48000); ++i) peak = std::max(peak, std::abs(sound[i * 2]));
+        return peak;
+    };
+    CHECK(level(0) > 0.1f && level(0.5) > 0.1f && level(0.3) < 0.001f && level(0.9) < 0.001f);
+
+    for (Curve curve : {Curve::Volume, Curve::Expression, Curve::Pan, Curve::Modulation, Curve::Bend}) {
+        const int high = curveMost(curve);
+        Song s = withCurve(newSong(120, 2), 17, curve, 0, 4, {{0.5, 0}, {1.0, high}, {2.0, high / 2}});
+        s = withCurve(s, 17, curve, 0.9, 1.1, {{1.05, high / 4}});
+        const auto p = curvePoints(parseMidi(writeMidi(s)), 17, curve);
+        CHECK(p.size() == 3 && p[0].value == 0 && p[1].value == high / 4 && p[2].value == high / 2);
+        CHECK(p.size() == 3 && std::abs(p[1].time - 1.05) < 0.002 && curvePoints(s, 1, curve).empty());
+        CHECK(std::abs(s.duration - 4) < 1e-9);
+    }
+}
+
+static void singing() {
+    Song song = newSong(120, 4);
+    song.lyrics = {{0, "@Ttitle"}, {1, "/Hel"}, {1.5, "lo "}, {2, "world"}, {3, "\\Bye"}, {3.2, " now"}, {4, ""}};
+    const auto lines = lyricLines(song);
+    CHECK(lines.size() == 2 && lines[0].text == "Hello world" && lines[1].text == "Bye now");
+    CHECK(lines.size() == 2 && lines[0].sung.size() == 3 && lines[0].sung[2].second == 6);
+    CHECK(lineAt(lines, -1) == -1 && lineAt(lines, 1) == 0 && lineAt(lines, 3) == 1 && lineAt(lines, 60) == -1);
+    // Letters ten pixels wide: the wipe follows the syllables.
+    const TextDrawer draw = [](const std::string& text) {
+        const int width = int(text.size()) * 10;
+        return Image{width, 8, std::vector<uint32_t>(size_t(width) * 8, 0xFFFFFFFF)};
+    };
+    const SungLine line = layOut(lines[0], draw), next = layOut(lines[1], draw);
+    CHECK(line.reached(0.5) == 0 && std::abs(line.reached(1.25) - 15) <= 1 && line.reached(2) == 60 && line.reached(9) == 110);
+    Scene scene;
+    scene.duration = 8;
+    scene.time = 2;
+    scene.lyric = &line;
+    scene.nextLyric = &next;
+    std::vector<uint32_t> pixels;
+    std::vector<float> bars;
+    const Theme& theme = builtinTheme(0);
+    for (auto [w, h] : {std::pair{320, 180}, {60, 100}, {16, 16}}) drawScene(pixels, w, h, scene, theme, bars);
+    drawScene(pixels, 320, 180, scene, theme, bars);
+    CHECK(std::count(pixels.begin(), pixels.end(), theme.meter) == 60 * 8 && std::count(pixels.begin(), pixels.end(), theme.text) >= 50 * 8);
+}
+
+// A song saved as XM and read back has its notes at the right pitch and time.
+static void moduleExport() {
+    Song song = withProgram(newSong(120, 4), 0, 80);
+    song = withNotes(song, {{0.0f, 1.0f, 0, 69, 100}, {1.5f, 2.0f, 0, 81, 100}, {2.5f, 3.5f, 0, 69, 50},
+                            {4.0f, 4.1f, 9, 38, 120}, {5.0f, 5.5f, 1, 57, 100}});
+    Event bend;
+    bend.time = 2.51;
+    bend.status = 0xE0;
+    bend.d2 = 127;  // two semitones up
+    bend.d1 = 127;
+    song.events.insert(std::upper_bound(song.events.begin(), song.events.end(), bend,
+                                        [](const Event& a, const Event& b) { return a.time < b.time; }), bend);
+    const Synth source(48000);
+    const auto data = writeXm(song, source);
+    const auto module = parseModule(data);
+    CHECK(module && module->format == "XM" && std::abs(module->seconds(0) - song.duration) < 0.2);
+    if (!module) return;
+    const auto tune = module->open(48000, 0);
+    const auto first = listen(*tune, 0.9);
+    CHECK(first.first > 0.01 && std::abs(first.second - 440) < 12);
+    listen(*tune, 0.35);
+    CHECK(listen(*tune, 0.2).first < first.first * 0.1);  // the rest
+    listen(*tune, 0.1);
+    CHECK(std::abs(listen(*tune, 0.4).second - 880) < 25);
+    listen(*tune, 0.95);
+    const auto bent = listen(*tune, 0.5);
+    CHECK(std::abs(bent.second - 493.9) < 14 && bent.first < first.first);
+    listen(*tune, 0.58);
+    CHECK(listen(*tune, 0.1).first > 0.005);  // the drum
+
+    bool refused = false;
+    try { writeXm(newSong(120, 1), source); } catch (const std::runtime_error&) { refused = true; }
+    CHECK(refused);
+    CHECK(writeXm(song, source, [](double) { return false; }).empty());
+
+    // Every lane busy, changing tempo, all controllers: still a readable file.
+    Track busy;
+    busy.at(0, {0xFF, 0x51, 3, 0x07, 0xA1, 0x20});
+    for (int i = 0; i < 400; ++i) {
+        busy.at(i % 8 ? 0 : 61, {0x90 | (i % 16), 20 + i % 90, 100}).at(0, {0xB0 | (i % 16), i % 3 ? 7 : 10, i % 128});
+        if (i % 50 == 0) busy.at(0, {0xFF, 0x51, 3, 0x07, i % 100 ? 0x01 : 0xF1, 0x20});
+    }
+    const auto dense = parseModule(writeXm(*busy.song(), source));
+    CHECK(dense && listen(*dense->open(48000, 0), 1).first > 0.01);
 }
 
 static void skinFiles() {
@@ -913,6 +1485,13 @@ static void skinFiles() {
 }
 
 int main() {
+    regressions();
+    listsAndSettings();
+    timeAndCurves();
+    singing();
+    moduleExport();
+    cartridgeChips();
+    compressedFiles();
     skinFiles();
     modules();
     libraryAndFading();

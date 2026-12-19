@@ -292,7 +292,7 @@ public:
         check(MFCreateSinkWriterFromURL(toPath(path).c_str(), nullptr, nullptr, &writer_), "creating the file");
         Com<IMFMediaType> videoOut, videoIn, audioOut, audioIn;
         videoType(&videoOut, MFVideoFormat_H264);
-        videoOut->SetUINT32(MF_MT_AVG_BITRATE, UINT32(width * height * 4));
+        videoOut->SetUINT32(MF_MT_AVG_BITRATE, UINT32(width * height * (fps > 30 ? 6 : 4)));
         check(writer_->AddStream(videoOut.p, &video_), "setting the video format");
         videoType(&videoIn, MFVideoFormat_RGB32);
         videoIn->SetUINT32(MF_MT_DEFAULT_STRIDE, UINT32(width * 4));  // positive: top row first

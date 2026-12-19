@@ -26,6 +26,9 @@ protected:
         }
         untilPlay_ -= 1;
         chip(value, pan);
+        settle(value);
+    }
+    void settle(float* value) {  // removes the constant offset
         for (int c = 0; c < channels(); ++c) {
             const float in = value[c];
             out_[c] = in - in_[c] + 0.996f * out_[c];
@@ -36,7 +39,7 @@ protected:
 
 private:
     double plays_, untilPlay_ = 0;
-    std::array<float, 8> in_{}, out_{};
+    std::array<float, kTuneChannels> in_{}, out_{};
 };
 
 // Up to `length` bytes of header text.

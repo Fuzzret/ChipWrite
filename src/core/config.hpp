@@ -40,11 +40,19 @@ struct Config {
     int language = 0;  // 0 the system's, 1 English, 2 Japanese
     bool mediaKeys = true;                 // play/pause and skip keys work in the background
     std::vector<std::string> songPresets;  // "preset name|song path"
+    int ripSeconds = 150;                   // console rips do not say how long a song is
+    bool allTracks = true;                  // play every song in a rip, not just the first
+    std::vector<std::string> trackLengths;  // "seconds|track|path", lengths set by hand
+    bool metronome = false;
+    int recordBpm = 120, recordSnap = 0;  // snap: off, then 1, 1/2, 1/4 and 1/8 of a beat
+    int videoFps = 30;
+    bool videoLyrics = true;
     bool checkUpdates = true;  // ask GitHub for a newer release at startup
 };
 
 // A missing or damaged file, or a value out of range, leaves the default.
 Config loadConfig(const std::string& utf8Path);
+std::string configText(const Config& config);
 bool saveConfig(const Config& config, const std::string& utf8Path);
 
 }  // namespace cw

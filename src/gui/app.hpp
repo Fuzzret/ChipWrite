@@ -14,6 +14,7 @@
 #include "lang.hpp"
 #include "library.hpp"
 #include "midiin.hpp"
+#include "metronome.hpp"
 #include "midiwrite.hpp"
 #include "player.hpp"
 #include "playlist.hpp"
@@ -25,7 +26,7 @@ constexpr int kScope = 1024;
 constexpr int kBaseWidth = 900, kBaseHeight = 640;  // window size the layout is designed for
 
 // What a file dialog was opened for.
-enum class Pick { Open, AddFiles, AddFolder, SoundFont, Export, Video, ConvertFolder, StemFolder, SaveSong, SaveTake, ImportPack, ExportPack, Background, LibraryFolder, Count };
+enum class Pick { Open, AddFiles, AddFolder, SoundFont, Export, Video, ConvertFolder, StemFolder, SaveSong, SaveTake, SaveList, ExportXm, ImportPack, ExportPack, Background, LibraryFolder, Count };
 
 struct App;
 struct Ticket {
@@ -66,12 +67,17 @@ struct App {
     int editChannel = 0, snap = 2;  // snap: off, beat, half, quarter of a beat
     int rollLow = 36, rollSpan = 60;
     int dragNote = -1, dragMode = 0;  // 0 move, 1 resize
+    bool dragNew = false;             // the dragged note was just added
+    int strip = 0;                    // below the roll: velocity, then each cw::Curve
+    std::vector<cw::CurvePoint> drawn;  // while drawing a curve
+    bool erasing = false;
+    std::string backedUp;  // the file whose first version has been kept
     float dragOffset = 0;
     struct Step {
         std::shared_ptr<const cw::Song> song;
         std::vector<cw::Note> notes;
     };
-    std::vector<Step> undo;
+    std::vector<Step> undo, redo;
     std::vector<cw::Note> clipboard;  // times count from the first copied note
     bool boxing = false;              // dragging out a selection
     double boxTime = 0;
@@ -81,16 +87,20 @@ struct App {
     bool quit = false;
 
     // Recording from the MIDI keyboard; guarded by liveLock.
-    bool recording = false;
+    std::atomic<bool> recording{false};  // the metronome reads it too
     Uint64 recordStart = 0;
     std::vector<cw::Event> take;
+
+    cw::Metronome metronome;  // audio thread only
+    double takeTime = 0;      // seconds of sound since recording began; audio thread only
+    std::atomic<bool> takeStarts{false};
 
     // Loudness levelling, measured in the background.
     std::thread measurer;
     std::atomic<bool> measuring{false}, stopMeasuring{false};
     std::atomic<float> gain{1};
     float appliedGain = 1;  // audio thread only
-    const cw::Song* measured = nullptr;
+    std::shared_ptr<const cw::Song> measured;
     int measuredSound = -1;
 
     bool mini = false;
@@ -103,7 +113,7 @@ struct App {
 
     cw::Crossfader fader;   // guarded by lock
     double pendingFade = -1;  // set while moving on to the next song by itself
-    const cw::Song* movedOn = nullptr;
+    std::shared_ptr<const cw::Song> movedOn;
 
     cw::Library library;
     std::thread scanner;
@@ -112,6 +122,7 @@ struct App {
     std::vector<cw::FoundSong> found;  // guarded by statusLock, with scanDone
     bool scanDone = false;
     char searchText[96] = "";
+    bool libraryChanged = false;  // plays counted since it was saved
     bool favouritesOnly = false;
     int librarySort = 0;
 
@@ -123,6 +134,10 @@ struct App {
     uint32_t fittedColor = 0;
     cw::Image title;
     std::string titleKey;
+    std::shared_ptr<const cw::Song> wordsOf;  // what `words` was made from
+    std::vector<cw::LyricLine> words;
+    cw::SungLine line, nextLine;
+    std::string lineKey;
     std::vector<uint32_t> pixels;
     std::vector<float> bars;
     bool openVisuals = false, fullscreen = false;
@@ -161,19 +176,24 @@ inline float px(float value) { return value * uiScale; }  // a design-size lengt
 std::string baseName(const std::string& path);
 void openFiles(App& app, const std::vector<std::string>& paths);  // adds to the playlist, plays the first
 void addFiles(App& app, const std::vector<std::string>& paths);   // adds only
-void playIndex(App& app, int index);
+bool playIndex(App& app, int index);  // false if the song could not be opened
 void skip(App& app, int direction);
 void showDialog(App& app, Pick pick);
+void saveNow(App& app);  // to the song's own MIDI file, else asks where
+bool canSaveNow(const App& app);
 void convertPlaylist(App& app, const std::string& folder);
 void startVideo(App& app, const std::string& path);
 void setMidiDevice(App& app, const std::string& name);
 void setMini(App& app, bool mini);
 void startRecording(App& app);
 void selectTrack(App& app, int track);  // another song of the same module
+double trackLength(const App& app, const std::string& path, int track);  // for rips that do not say
+void setTrackLength(App& app, double seconds);  // of the track playing; lock held
 void moveOn(App& app);  // gapless and crossfade
 void stopRecording(App& app);
 void commitNotes(App& app);  // after an edit: rebuild the playing song (lock held)
 void undoNotes(App& app);    // lock held
+void redoNotes(App& app);    // lock held
 void pushUndo(App& app);     // before changing the song; lock held
 void replaceSong(App& app, cw::Song song);  // an edit to more than notes; lock held
 void startNewSong(App& app);

@@ -53,6 +53,7 @@ private:
     size_t next_ = 0;
     double position_ = 0;
     bool playing_ = false;
+    double quiet_ = 0;  // seconds a rip has been silent
 };
 
 // Renders the whole song with `source`'s settings and mutes to a stereo audio
@@ -92,9 +93,11 @@ struct VideoLook {
     Visual style = Visual::Notes;
     Image background;  // empty for the theme's colour
     Image title;       // alpha is the text; empty for none
+    TextDrawer text;   // draws the words of the song; unset for none
+    int fps = 30;      // or 60
 };
 
-// The same render with a falling-notes picture, as an MP4 at 30 frames a second.
+// The same render with a falling-notes picture, as an MP4.
 bool exportVideo(std::shared_ptr<const Song> song, const Synth& source, const Theme& theme, const std::string& utf8Path,
                  int width, int height, const std::function<bool(double)>& progress = {},
                  const VideoLook& look = {});

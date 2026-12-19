@@ -125,7 +125,7 @@ bool handToRunningCopy(const std::string& dataDir, const std::vector<std::string
         }
         break;
     }
-    if (const HWND window = FindWindowW(nullptr, L"ChipWrite")) {
+    if (const HWND window = FindWindowW(L"SDL_app", L"ChipWrite")) {
         if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
         SetForegroundWindow(window);
     }

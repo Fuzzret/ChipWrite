@@ -2,9 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
-#include <fstream>
 #include <stdexcept>
+
+#include "files.hpp"
+#include "metronome.hpp"
 
 namespace cw {
 namespace {
@@ -75,9 +76,16 @@ Song withNotes(const Song& song, const std::vector<Note>& notes) {
         events.emplace_back(0, off);
     }
     std::stable_sort(events.begin(), events.end(), [](const auto& a, const auto& b) {
-        return a.second.time != b.second.time ? a.second.time < b.second.time : a.first < b.first;
+        // Notes keep their times as floats, so everything is compared that way:
+        // otherwise a note could slip in front of its own program change.
+        const float x = float(a.second.time), y = float(b.second.time);
+        return x != y ? x < y : a.first < b.first;
     });
-    for (auto& [rank, e] : events) out.events.push_back(std::move(e));
+    double at = 0;
+    for (auto& [rank, e] : events) {
+        at = e.time = std::max(e.time, at);  // the rounding must not run backwards
+        out.events.push_back(std::move(e));
+    }
     out.duration = std::max(end, song.duration);  // a song keeps its length when notes go
     return out;
 }
@@ -123,6 +131,64 @@ Song withTempo(const Song& song, double bpm) {
     for (Event& e : out.events) e.time *= factor;
     for (Lyric& l : out.lyrics) l.time *= factor;
     out.duration *= factor;
+    return out;
+}
+
+void quantize(std::vector<Note>& notes, const Song& song, double step, bool selectedOnly) {
+    if (step <= 0) return;
+    for (Note& n : notes) {
+        if (selectedOnly && !n.selected) continue;
+        const float length = n.end - n.start;
+        n.start = float(secondsAt(song, std::round(beatsAt(song, n.start) / step) * step));
+        n.end = n.start + length;
+    }
+}
+
+namespace {
+
+struct CurveKind { uint8_t status, controller; };
+constexpr CurveKind kCurves[] = {{0xB0, 7}, {0xB0, 11}, {0xB0, 10}, {0xB0, 1}, {0xE0, 0}};
+
+bool belongs(const Event& e, int channel, Curve curve) {
+    const CurveKind k = kCurves[int(curve)];
+    return e.port == (channel / 16 & 1) && e.status == (k.status | (channel & 15)) &&
+           (k.status == 0xE0 || e.d1 == k.controller);
+}
+
+}  // namespace
+
+int curveMost(Curve curve) { return curve == Curve::Bend ? 16383 : 127; }
+
+int curveDefault(Curve curve) {
+    static constexpr int kDefaults[] = {100, 127, 64, 0, 8192};
+    return kDefaults[int(curve)];
+}
+
+std::vector<CurvePoint> curvePoints(const Song& song, int channel, Curve curve) {
+    std::vector<CurvePoint> out;
+    for (const Event& e : song.events)
+        if (belongs(e, channel, curve)) out.push_back({e.time, curve == Curve::Bend ? e.d2 << 7 | e.d1 : e.d2});
+    return out;
+}
+
+Song withCurve(const Song& song, int channel, Curve curve, double from, double to,
+               const std::vector<CurvePoint>& points) {
+    Song out = song;
+    std::erase_if(out.events, [&](const Event& e) { return belongs(e, channel, curve) && e.time >= from && e.time <= to; });
+    for (const CurvePoint& p : points) {
+        Event e;
+        e.time = std::clamp(p.time, 0.0, out.duration);
+        e.port = uint8_t(channel / 16 & 1);
+        e.status = uint8_t(kCurves[int(curve)].status | (channel & 15));
+        const int value = std::clamp(p.value, 0, curveMost(curve));
+        e.d1 = curve == Curve::Bend ? uint8_t(value & 127) : kCurves[int(curve)].controller;
+        e.d2 = uint8_t(curve == Curve::Bend ? value >> 7 : value);
+        // After resets at the same moment, which would undo it, but before notes.
+        auto at = std::lower_bound(out.events.begin(), out.events.end(), e.time,
+                                   [](const Event& a, double time) { return a.time < time; });
+        while (at != out.events.end() && at->time <= e.time && (at->status & 0xF0) != 0x90) ++at;
+        out.events.insert(at, e);
+    }
     return out;
 }
 
@@ -179,11 +245,8 @@ std::vector<uint8_t> writeMidi(const Song& song) {
 
 void saveMidi(const Song& song, const std::string& utf8Path) {
     const Bytes data = writeMidi(song);
-    std::ofstream out(std::filesystem::path(std::u8string(utf8Path.begin(), utf8Path.end())),
-                      std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
-    out.close();
-    if (!out) throw std::runtime_error("Cannot write " + utf8Path);
+    if (!replaceFile(utf8Path, std::string(data.begin(), data.end())))
+        throw std::runtime_error("Cannot write " + utf8Path);
 }
 
 }  // namespace cw

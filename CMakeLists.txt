@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ChipWrite VERSION 0.7.0 LANGUAGES C CXX)
+project(ChipWrite VERSION 0.8.0 LANGUAGES C CXX)
 
 # Link the C++ runtime statically, so the programs run without a redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -18,7 +18,7 @@ if(MINGW)  # nothing to install beside the programs
 endif()
 
 add_library(chipcore STATIC
-  src/core/config.cpp src/core/consoles.cpp src/core/encode.cpp src/core/effects.cpp src/core/engines.cpp src/core/eq.cpp src/core/pack.cpp src/core/library.cpp src/core/tune.cpp src/core/tracker.cpp
+  src/core/config.cpp src/core/consoles.cpp src/core/encode.cpp src/core/effects.cpp src/core/engines.cpp src/core/eq.cpp src/core/files.cpp src/core/impulse.cpp src/core/inflate.cpp src/core/metronome.cpp src/core/spc.cpp src/core/vgm.cpp src/core/xmwrite.cpp src/core/pack.cpp src/core/library.cpp src/core/tune.cpp src/core/tracker.cpp
     src/core/nsf.cpp src/core/skin.cpp src/core/gbs.cpp src/core/midiwrite.cpp src/core/presets.cpp src/core/midiin.cpp src/core/playlist.cpp src/core/update.cpp src/core/visual.cpp src/core/instruments.cpp src/core/midi.cpp src/core/player.cpp
   src/core/soundfont.cpp src/core/synth.cpp src/core/text.cpp)
 if(NOT WIN32)
