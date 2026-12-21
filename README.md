@@ -48,7 +48,7 @@ makes the same zips locally.
 - `build/chipwrite-render song.mid out.mp3 [options]` - render without a window; the
   extension picks the format. Options can be combined: an engine (`--fm`, `--analog`,
   `--phase`, `--pluck`, `--organ`), an instrument set (`--nes`, `--amiga`, `--snes`,
-  `--genesis`, `--gameboy`, `--x16`, `--triangle`, `--sf2 font.sf2`, `--pack`), a saved
+  `--genesis`, `--gameboy`, `--x16`, `--c64`, `--pcengine`, `--sms`, `--triangle`, `--sf2 font.sf2`, `--pack`), a saved
   `--preset`, `--tempo`, `--transpose`, `--mute`, `--only`, `--normalize`, `--rate`,
   `--track` and `--length` for console rips, and `--stems` for one file per channel.
   Run it without arguments for the list. An `.xm` output writes a tracker module.
@@ -68,7 +68,8 @@ makes the same zips locally.
 - Level meters, key display, per-channel waveforms, scope, tempo and time base
 - Lyrics and titles in UTF-8 or Shift-JIS
 - Instrument and drum sets, including Famicom/NES, Commodore Amiga, Super Nintendo / GBA,
-  Sega Genesis / Mega Drive, Game Boy and Commander X16 styles, a
+  Sega Genesis / Mega Drive, Game Boy, Commander X16, Commodore 64, PC Engine and
+  Master System styles, a
   triangle-wave set, and your own
   SoundFont (.sf2, .sf3) files, with modulators, filters and effect sends; detune, envelopes, mono, low-pass, sample rate,
   audio buffer and redraw rate; saved as you go

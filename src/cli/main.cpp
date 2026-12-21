@@ -31,6 +31,7 @@ int usage() {
         "\n"
         "Sound engine      --fm --analog --phase --pluck --organ\n"
         "Instrument set    --nes --amiga --snes --genesis --gameboy --x16 --triangle\n"
+        "                  --c64 --pcengine --sms\n"
         "                  --sf2 <font.sf2>   --pack <pack.cwpack>\n"
         "--preset <file>   a sound saved in ChipWrite (presets\\*.ini); later options change it\n"
         "--tempo <factor>  0.25 to 4\n"
@@ -78,7 +79,8 @@ std::string toText(const std::filesystem::path& p) {
 }
 
 void render(const std::vector<std::string>& args) {
-    static const char* const kSets[] = {"--nes", "--amiga", "--snes", "--genesis", "--gameboy", "--gba", "--x16"};
+    static const char* const kSets[] = {"--nes", "--amiga", "--snes", "--genesis", "--gameboy", "--gba", "--x16",
+                                        "--c64", "--pcengine", "--sms"};
     static const char* const kEngines[] = {"--scc", "--fm", "--analog", "--phase", "--pluck", "--organ"};
     std::vector<std::string> files;
     cw::SoundPreset sound;
@@ -101,11 +103,12 @@ void render(const std::vector<std::string>& args) {
             return args[++i];
         };
         bool known = false;
-        for (int n = 0; n < 7; ++n)
+        for (int n = 0; n < 10; ++n)
             if (a == kSets[n]) {
-                const int set = n == 5 ? 2 : n;  // --gba is the SNES set
-                s.instruments = cw::InstrumentSet(int(cw::InstrumentSet::Famicom) + set);
-                s.drums = cw::DrumSet(int(cw::DrumSet::Famicom) + set);
+                s.instruments = n == 5 ? cw::InstrumentSet::Snes  // --gba is the SNES set
+                                : n < 7 ? cw::InstrumentSet(int(cw::InstrumentSet::Famicom) + n)
+                                        : cw::InstrumentSet(int(cw::InstrumentSet::Commodore64) + n - 7);
+                s.drums = cw::matchingDrums(s.instruments);
                 known = true;
             }
         for (int n = 0; n < 6; ++n)

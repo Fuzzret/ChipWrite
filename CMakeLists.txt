@@ -82,7 +82,8 @@ foreach(group
     compressedFiles skinFiles modules libraryAndFading instruments composing
     editingAndSaving mixing updates consoleSound playlistAndVisuals soundOptions video
     exports engines soundFonts extraFeatures playback famicomSet amigaSet
-    snesSet genesisSet gameBoySet gbaSet x16Set triangleSet)
+    snesSet genesisSet gameBoySet gbaSet x16Set triangleSet
+    commodore64Set pcEngineSet masterSystemSet)
   add_test(NAME ${group} COMMAND core_tests ${group})
 endforeach()
 

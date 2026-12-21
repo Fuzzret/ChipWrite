@@ -40,8 +40,23 @@ std::array<Wave, kWaveCount> buildWaves() {
                 case kGbOrgan:  s[i] = std::floor((h(1) + h(2) + 0.7 * h(4)) * 3); break;  // like
                 case kGbBell:   s[i] = std::floor((h(1) + 0.8 * h(5)) * 4); break;  // 4-bit
                 case kGbSaw:    s[i] = 15 - i / 2; break;                          // wave RAM
+                // 32 levels, as the PC Engine's wave memory has.
+                case kPcePiano:   s[i] = h(1) + .55 * h(2) + .35 * h(3) + .2 * h(4) + .2 * h(6) + .1 * h(8); break;
+                case kPceBell:    s[i] = h(1) + .55 * h(4) + .3 * h(7) + .2 * h(11); break;
+                case kPceOrgan:   s[i] = h(1) + .8 * h(2) + .5 * h(3) + .55 * h(4) + .3 * h(8); break;
+                case kPceGuitar:  s[i] = h(1) + .7 * h(2) + .3 * h(3) + .4 * h(4) + .25 * h(5) + .2 * h(7); break;
+                case kPceBass:    s[i] = h(1) + .7 * h(2) + .35 * h(3) + .15 * h(5); break;
+                case kPceStrings: s[i] = h(1) + .55 * h(2) + .45 * h(3) + .3 * h(4) + .25 * h(5) + .2 * h(6) + .15 * h(8); break;
+                case kPceBrass:   s[i] = h(1) + .9 * h(2) + .75 * h(3) + .55 * h(4) + .4 * h(5) + .25 * h(6) + .15 * h(7); break;
+                case kPceReed:    s[i] = h(1) + .12 * h(2) + .7 * h(3) + .15 * h(4) + .45 * h(5) + .25 * h(7); break;
+                case kPceChoir:   s[i] = h(1) + .4 * h(2) + .25 * h(3) + .08 * h(4); break;
                 default:        s[i] = h(1) + 0.3 * h(3) + 0.25 * std::cos(5 * a); break;
             }
+        }
+        if (id >= kPcePiano) {
+            double most = 0;
+            for (double v : s) most = std::max(most, std::abs(v));
+            for (double& v : s) v = std::round((v / most + 1) * 15.5);
         }
         double mean = 0, peak = 0;
         for (double v : s) mean += v / 32;
@@ -275,6 +290,80 @@ Instrument triangle(int program) {
     return natural(i);
 }
 
+// The C64's SID: pulses whose width sweeps, saws and triangles, through one
+// resonant filter that closes (or opens) as the note goes on.
+Instrument commodore64(int program) {
+    struct Sound { Osc osc; float duty, pwm, rate, from, to, resonance, ring; };
+    constexpr Osc P = Osc::PsgPulse, S = Osc::PsgSaw, T = Osc::PsgTriangle;
+    static constexpr Sound kSounds[16] = {
+        {P, .30f, .10f, 1.4f, 5500, 1500, .30f, 0}, {T, 0, 0, 1, 0, 0, 0, 3.5f},
+        {P, .50f, .12f, 1.2f, 5000, 5000, .10f, 0}, {P, .18f, .08f, 1.6f, 5000, 1100, .40f, 0},
+        {S, 0, 0, 1, 2200, 420, .50f, 0},           {S, 0, 0, 1, 3800, 3200, .20f, 0},
+        {P, .50f, .30f, .7f, 4200, 3600, .15f, 0},  {S, 0, 0, 1, 1300, 4200, .30f, 0},
+        {P, .22f, .05f, 2, 4200, 3400, .25f, 0},    {T, 0, 0, 1, 0, 0, 0, 0},
+        {P, .40f, .28f, 2.4f, 9000, 6500, .25f, 0}, {P, .50f, .36f, .45f, 1400, 3600, .45f, 0},
+        {T, 0, 0, 1, 0, 0, 0, 1.5f},                {P, .12f, .04f, 2, 6000, 2200, .40f, 0},
+        {T, 0, 0, 1, 0, 0, 0, 2.7f},                {S, 0, 0, 1, 5000, 700, .70f, 0}};
+    Instrument i = shaped(program, 0.15f, 0.40f);
+    const Sound& s = kSounds[program / 8];
+    i.osc = s.osc;
+    i.duty = s.duty + (s.osc == P ? (program % 4) * 0.02f : 0);
+    i.pwm = s.pwm;
+    i.pwmRate = s.rate;
+    i.cutoff = s.from;
+    i.cutoffEnd = s.to;
+    i.resonance = s.resonance;
+    i.ring = s.ring;
+    if (program == 81 || program == 84 || program == 87) i.osc = S;
+    if (program == 38 || program == 39) i.osc = P, i.duty = .35f, i.pwm = .2f;
+    if (program == 29 || program == 30) i.osc = S, i.cutoff = 6500, i.cutoffEnd = 3500, i.resonance = .55f;
+    if (program == 45 || program == 46) i.osc = P, i.duty = .25f, i.cutoffEnd = 1300;
+    if (program == 47) i.osc = T, i.cutoff = 0;
+    if (i.vibrato > 0) i.vibrato = 0.18f;
+    return natural(i);
+}
+
+// The PC Engine: 32-step waves of 5 bits, volume in 1.5 dB steps, and two
+// channels a little apart for anything wide.
+Instrument pcEngine(int program) {
+    static constexpr int kShape[16] = {kPcePiano, kPceBell,  kPceOrgan, kPceGuitar, kPceBass,  kPceStrings, kPceStrings, kPceBrass,
+                                       kPceReed,  kPceChoir, kSquare,   kPceChoir,  kPceBell,  kPceGuitar,  kPceBell,    kPceStrings};
+    Instrument i = shaped(program, 0.10f, 0.20f);
+    const int family = program / 8;
+    i.wave = kShape[family];
+    if (program == 4 || program == 5 || program == 7) i.wave = kPceBell;
+    if (program == 28 || program == 37) i.wave = kPulse25;
+    if (program == 29 || program == 30) i.wave = kPceBrass;
+    if (program == 38 || program == 39 || program == 81 || program == 87) i.wave = kSaw;
+    if (program == 45 || program == 46) i.wave = kPcePiano;
+    if (program == 47) i.wave = kPceBass;
+    if (program >= 52 && program <= 54) i.wave = kPceChoir;
+    if (family == 0 || family == 3 || family == 4) i.strikeWave = kPceBrass, i.strikeTime = 0.025f;  // a brighter start
+    i.chorus = family == 6 || family == 11 ? 0.12f : family == 10 ? 0.06f : 0;
+    if (i.vibrato > 0) i.vibrato = 0.16f;
+    i.steps = 31;
+    i.stepDb = 1.5f;
+    return natural(i);
+}
+
+// The Master System: nothing but squares in 2 dB steps. Its music got variety from
+// the shape of the notes, and from a second channel an octave up or slightly off.
+Instrument masterSystem(int program) {
+    static constexpr int kAbove[16] = {12, 24, 12, 0, 0, 0, 0, 12, 0, 0, 0, 7, 19, 12, 24, 7};
+    static constexpr float kMix[16] = {.18f, .30f, .45f, 0, 0, 0, 0, .25f, 0, 0, 0, .25f, .30f, .20f, .25f, .4f};
+    static constexpr float kApart[16] = {0, 0, 0, 0, 0, 0, .10f, 0, 0, 0, .07f, .12f, 0, 0, 0, .15f};
+    Instrument i = shaped(program, 0.05f, 0.12f);
+    const int family = program / 8;
+    i.osc = Osc::PsgPulse;
+    i.above = kAbove[family];
+    i.aboveMix = kMix[family];
+    i.chorus = kApart[family];
+    if (i.vibrato > 0) i.vibrato = 0.15f;
+    i.steps = 15;
+    i.stepDb = 2;
+    return natural(i);
+}
+
 Instrument drum(float decay, float pitch, float pitchEnd, float noise, float noiseHz) {
     Instrument i;
     i.wave = kTriangle;
@@ -305,6 +394,9 @@ Instrument melodic(InstrumentSet set, int program) {
     if (set == InstrumentSet::Snes || set == InstrumentSet::Gba) return snes(program);
     if (set == InstrumentSet::Genesis) return genesis(program);
     if (set == InstrumentSet::Triangle) return triangle(program);
+    if (set == InstrumentSet::Commodore64) return commodore64(program);
+    if (set == InstrumentSet::PcEngine) return pcEngine(program);
+    if (set == InstrumentSet::MasterSystem) return masterSystem(program);
     const Family& f = kFamilies[program / 8];
     Instrument i;
     i.wave = kVariants[program / 8][program % 8];
@@ -323,6 +415,13 @@ Instrument melodic(InstrumentSet set, int program) {
         i = {program / 8 == 4 ? kTriangle : kSquare, .001f, .01f, 1, .01f};
     }
     return i;
+}
+
+DrumSet matchingDrums(InstrumentSet set) {
+    if (set >= InstrumentSet::Famicom && set <= InstrumentSet::X16)
+        return DrumSet(int(set) - int(InstrumentSet::Famicom) + int(DrumSet::Famicom));
+    if (set >= InstrumentSet::Commodore64) return DrumSet(int(set) - int(InstrumentSet::Commodore64) + int(DrumSet::Commodore64));
+    return DrumSet::Standard;
 }
 
 Instrument percussion(DrumSet set, int key) {
@@ -416,6 +515,30 @@ Instrument percussion(DrumSet set, int key) {
             i.lfsr = true;
             i.steps = 15;
         }
+    } else if (set == DrumSet::Commodore64) {  // one voice that jumps from noise to a falling wave
+        const bool snare = key == 38 || key == 40;
+        if (i.pitch > 0) {
+            i.osc = i.pitch < 300 ? Osc::PsgTriangle : Osc::PsgPulse;
+            i.pitch *= snare ? 1.2f : 1.8f;
+            i.click = snare ? 0 : 0.012f;
+            i.noise = snare ? 0.7f : 0;
+        }
+        if (i.noise > 0) i.cutoff = snare ? 9000.f : 14000.f, i.cutoffEnd = snare ? 3500.f : 9000.f, i.resonance = .2f;
+    } else if (set == DrumSet::PcEngine) {  // the noise of the last two channels, round waves for the rest
+        i.steps = 31;
+        i.stepDb = 1.5f;
+        if (i.pitch > 0) i.wave = i.pitch < 300 ? int(kSine) : int(kPceBell), i.pitch *= 1.3f, i.click = 0.008f;
+    } else if (set == DrumSet::MasterSystem) {  // three noise rates, or a falling square
+        i.steps = 15;
+        i.stepDb = 2;
+        const bool snare = key == 38 || key == 40, ringing = i.noise > 0 && !snare && i.pitch <= 0;
+        if (i.pitch > 0) {
+            i.osc = Osc::PsgPulse;
+            i.duty = .5f;
+            i.click = snare ? 0 : 0.008f;
+            i.noise = snare ? .8f : 0;
+        }
+        i.noiseHz = ringing && i.noiseHz > 15000 ? 6991.f * 2 : 6991.f;  // counted twice: the register flips at both edges
     }
     if (set != DrumSet::Standard && set != DrumSet::Noise) {
         i.natural = true;  // sweeps and levels fall away in a curve

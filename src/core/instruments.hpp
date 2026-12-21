@@ -6,14 +6,17 @@
 namespace cw {
 
 // Gba is no longer offered; it stays so saved numbers keep their meaning, and plays as Snes.
-enum class InstrumentSet { Full, Pulse, Chip, Famicom, Amiga, Snes, Genesis, GameBoy, Gba, X16, SoundFont, Triangle, Custom };  // Chip: one square-ish voice, no shaping
-enum class DrumSet { Standard, Noise, Famicom, Amiga, Snes, Genesis, GameBoy, Gba, X16 };
+enum class InstrumentSet { Full, Pulse, Chip, Famicom, Amiga, Snes, Genesis, GameBoy, Gba, X16, SoundFont, Triangle, Custom,
+                           Commodore64, PcEngine, MasterSystem };  // Chip: one square-ish voice, no shaping
+enum class DrumSet { Standard, Noise, Famicom, Amiga, Snes, Genesis, GameBoy, Gba, X16, Commodore64, PcEngine, MasterSystem };
+DrumSet matchingDrums(InstrumentSet set);  // the kit of the same machine, else Standard
 
 using Wave = std::array<int8_t, 32>;
 
 enum WaveId {
     kSquare, kPulse25, kPulse12, kTriangle, kSaw, kSoftSaw, kSine, kOrgan,
-    kBright, kHollow, kStrings, kReed, kBell, kBass, kBrass, kChoir, kNesTriangle, kGbBass, kGbOrgan, kGbBell, kGbSaw, kWaveCount
+    kBright, kHollow, kStrings, kReed, kBell, kBass, kBrass, kChoir, kNesTriangle, kGbBass, kGbOrgan, kGbBell, kGbSaw,
+    kPcePiano, kPceBell, kPceOrgan, kPceGuitar, kPceBass, kPceStrings, kPceBrass, kPceReed, kPceChoir, kWaveCount
 };
 constexpr int kCustomWave = kWaveCount;  // the waveform drawn by the user
 
@@ -44,10 +47,13 @@ struct Instrument {
     Osc osc = Osc::Table;
     float duty = 0.5f;        // PsgPulse width
     float pwm = 0;            // how far the width sweeps
+    float pwmRate = 0.9f;     // sweeps a second
+    float ring = 0;           // multiplied by a square this many times the pitch, as on the C64
     float cutoff = 0;         // resonant low-pass in Hz, 0 for none
     float cutoffEnd = 0;      // the filter moves here over `decay`
     float resonance = 0;      // 0..1
     int steps = 0;            // volume steps, 0 for smooth
+    float stepDb = 0;         // if set, each step is this many dB, as the ear hears them
     bool lfsr = false;        // noise from a shift register, as on the NES
     bool shortNoise = false;  // its short, metallic loop
     float click = 0;          // seconds of noise before the tone starts

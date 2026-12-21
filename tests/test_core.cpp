@@ -212,7 +212,7 @@ static void chipSet() {
     {
         Settings cfg;
         cfg.instruments = InstrumentSet(set);
-        cfg.drums = set <= 9 ? DrumSet(set - 1) : DrumSet::Standard;
+        cfg.drums = matchingDrums(cfg.instruments);
         int quiet = 0, hung = 0, loud = 0;
         for (int n = 0; n < 128 + 47; ++n) {
             Synth s(24000);
@@ -700,6 +700,17 @@ static void updates() {
     CHECK(!fs::exists(folder / "mine.exe.chipwrite-old") && text("mine.exe") == "MZ new" && text("song.mid") == "kept");
     fs::remove_all(folder);
 
+    for (int set = 0; set <= int(InstrumentSet::MasterSystem); ++set) {  // every set is remembered
+        const fs::path file = fs::temp_directory_path() / "chipwrite-sets.ini";
+        Config chosen;
+        chosen.synth.instruments = InstrumentSet(set);
+        chosen.synth.drums = matchingDrums(InstrumentSet(set));
+        saveConfig(chosen, file.string());
+        const Config back = loadConfig(file.string());
+        fs::remove(file);
+        if (InstrumentSet(set) == InstrumentSet::Gba) continue;  // plays as the SNES one
+        CHECK(back.synth.instruments == InstrumentSet(set) && back.synth.drums == matchingDrums(InstrumentSet(set)));
+    }
     Config skipping;
     skipping.skipVersion = "1.2.0";
     CHECK(configText(skipping).find("skipversion=1.2.0") != std::string::npos);
@@ -711,13 +722,13 @@ static void consoleSound() {
         auto s = std::make_unique<Synth>(48000);
         Settings cfg;
         cfg.instruments = InstrumentSet(set);
-        if (set < 10) cfg.drums = DrumSet(set - 1);
+        cfg.drums = matchingDrums(cfg.instruments);
         cfg.reverb = 0;
         cfg.detuneCents = 0;
         s->setSettings(cfg);
         return s;
     };
-    for (int set : {3, 4, 5, 6, 7, 9, 11}) {
+    for (int set : {3, 4, 5, 6, 7, 9, 11, 13, 14, 15}) {
         double offset = 0, below = 0;
         for (int program = 0; program < 128; program += 5) {
             auto s = start(set);
@@ -766,6 +777,10 @@ static void consoleSound() {
         s->render(d.data(), 64);
         CHECK(std::abs(d[0] - last) < 0.02f);
     }
+    CHECK(matchingDrums(InstrumentSet::Famicom) == DrumSet::Famicom && matchingDrums(InstrumentSet::X16) == DrumSet::X16);
+    CHECK(matchingDrums(InstrumentSet::Commodore64) == DrumSet::Commodore64 &&
+          matchingDrums(InstrumentSet::MasterSystem) == DrumSet::MasterSystem);
+    CHECK(matchingDrums(InstrumentSet::Triangle) == DrumSet::Standard && matchingDrums(InstrumentSet::Custom) == DrumSet::Standard);
     // Closing the hi-hat ends the open one; resetting the controllers lets go of the pressure.
     auto s = start(3);
     std::vector<float> b(2 * 4800);
@@ -1825,6 +1840,9 @@ const struct { const char* name; void (*run)(); } kGroups[] = {
     {"gbaSet", chipSet<8>},
     {"x16Set", chipSet<9>},
     {"triangleSet", chipSet<11>},
+    {"commodore64Set", chipSet<13>},
+    {"pcEngineSet", chipSet<14>},
+    {"masterSystemSet", chipSet<15>},
     {"extraFeatures", extraFeatures},
     {"playback", playback},
 };

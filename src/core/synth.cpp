@@ -790,7 +790,7 @@ void Synth::renderBlock(float* stereo, int frames) {
             const double hz = in.cutoff + (in.cutoffEnd - in.cutoff) * t;
             filterF = float(std::tan(kTau / 2 * std::min(hz, rate_ * 0.45) / rate_));
         }
-        const double width = in.duty + in.pwm * std::sin(v.age * kTau * 0.9);
+        const double width = in.duty + in.pwm * std::sin(v.age * kTau * in.pwmRate);
         const bool psg = (in.osc == Osc::PsgPulse || in.osc == Osc::PsgSaw || in.osc == Osc::PsgTriangle) &&
                          !scc && !fm;
         const bool sampled = in.osc == Osc::Sampled && !scc && !fm;
@@ -812,6 +812,7 @@ void Synth::renderBlock(float* stereo, int frames) {
         const double pace = sampled ? step / dt / v.recording->root * kSampleRate * dt : 0;  // samples per sample
         const SmoothWave* clean = in.natural && in.osc == Osc::Table && !scc && !fm && !own
             ? &smoothWave(in.strikeWave >= 0 && v.age < in.strikeTime ? in.strikeWave : in.wave) : nullptr;
+        const float stepDown = in.stepDb > 0 ? std::pow(10.0f, -in.stepDb / 20) : 1;
         const double aboveRatio = in.aboveMix > 0 ? std::pow(2.0, in.above / 12.0) : 1;
         const float round = float(1 - std::exp(-dt / 0.0008));
         const size_t slot = size_t(&v - voices_.data());
@@ -930,6 +931,11 @@ void Synth::renderBlock(float* stereo, int frames) {
                 wrapSample(v.samplePos);
             } else {
                 sample = oscillator(v.phase, step);
+                if (in.ring > 0) {
+                    sample *= float(smoothPulse(v.modPhase, step * in.ring, 0.5));
+                    v.modPhase += step * in.ring;
+                    v.modPhase -= std::floor(v.modPhase);
+                }
                 if (in.natural && in.chorus > 0) {  // a second generator beside the first
                     const double by = step * (1 + in.chorus * 0.0595);
                     sample = (sample + oscillator(v.chorusPhase, by)) * 0.7f;
@@ -967,15 +973,19 @@ void Synth::renderBlock(float* stereo, int frames) {
             if (in.natural && !scc && !fm) {
                 // Only the envelope moves in steps, and its last one fades, so notes end without a tick.
                 float level = v.level * v.level;
-                if (in.steps > 0 && level * in.steps > 1) level = std::ceil(level * in.steps - 0.001f) / in.steps;
+                if (in.stepDb > 0) {  // each step lowers it by the same share
+                    float held = 1;
+                    for (int down = 1; down < in.steps && held * stepDown >= level; ++down) held *= stepDown;
+                    if (held * stepDown < level) level = held;
+                } else if (in.steps > 0 && level * in.steps > 1) level = std::ceil(level * in.steps - 0.001f) / in.steps;
                 v.shape += (level - v.shape) * round;
                 amp = v.shape * v.velocity * v.gain;
             } else if (in.steps > 0 && !scc && !fm) {
                 amp = std::ceil(amp * in.steps - 0.001f) / in.steps;  // up, so quiet notes do not vanish
             }
             // The chip sets are level matched to the wavetable one.
-            // Set order: Full, Pulse, Chip, NES, Amiga, SNES, Genesis, GB, GBA, X16, SF2, Triangle.
-            static constexpr float kTrim[] = {1, 1, 1, .92f, .97f, 1.18f, .80f, .96f, .95f, .72f, 1, .78f, .9f};
+            // Set order: Full, Pulse, Chip, NES, Amiga, SNES, Genesis, GB, GBA, X16, SF2, Triangle, own, C64, PC Engine, SMS.
+            static constexpr float kTrim[] = {1, 1, 1, .92f, .97f, 1.18f, .80f, .96f, .95f, .72f, 1, .78f, .9f, .9f, .85f, .75f};
             static constexpr float kEngineTrim[] = {1, 1, 1.25f, 1, 3.0f, 0.88f};
             const float trim = scc || fm ? 1.0f
                                : v.kind > Engine::Fm ? kEngineTrim[int(v.kind)]

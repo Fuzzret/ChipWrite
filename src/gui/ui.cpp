@@ -595,11 +595,11 @@ void soundBar(App& app) {
     if (ImGui::Combo(tr("Instrument set"), &set,
                      tr("Full wavetable\0Pulse\0Bare chip\0Famicom / NES\0Commodore Amiga\0Super Nintendo / GBA\0"
                      "Sega Genesis / Mega Drive\0Game Boy\0Commander X16\0SoundFont (.sf2)\0Triangle\0"
-                     "Your drawn wave\0"))) {
+                     "Your drawn wave\0Commodore 64\0PC Engine / TurboGrafx-16\0Sega Master System\0"))) {
         if (set >= gbaSet) ++set;
         s.instruments = cw::InstrumentSet(set);
-        if (set >= 3 && set <= 9) s.drums = cw::DrumSet(set - 1);  // matching kit
-        else if (drums >= 2) s.drums = cw::DrumSet::Standard;
+        const cw::DrumSet kitOf = cw::matchingDrums(s.instruments);
+        if (kitOf != cw::DrumSet::Standard || drums >= 2) s.drums = kitOf;
         changed = true;
     }
     ImGui::EndDisabled();
@@ -608,7 +608,7 @@ void soundBar(App& app) {
     ImGui::SetNextItemWidth(px(175));
     if (ImGui::Combo(tr("Drum set"), &kit,
                      tr("Standard\0Noise only\0Famicom / NES\0Commodore Amiga\0Super Nintendo / GBA\0Sega Genesis / Mega Drive\0"
-                     "Game Boy\0Commander X16\0"))) {
+                     "Game Boy\0Commander X16\0Commodore 64\0PC Engine / TurboGrafx-16\0Sega Master System\0"))) {
         s.drums = cw::DrumSet(kit >= gbaKit ? kit + 1 : kit);
         changed = true;
     }
