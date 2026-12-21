@@ -99,6 +99,9 @@ struct Voice {
     bool echo = false;          // a quieter repeat of a note
     float wait = 0;             // seconds before it starts
     float late = 0, offIn = -1; // how far behind the key it is, and until it lets go
+    // As the last block ended, for writing the song out for a sound chip.
+    float pitch = 0, loud = 0;  // semitones as a MIDI key; 0..1
+    float toneHz = 0;           // a drum's tone
     const Sample* recording = nullptr;  // set for the SNES and Amiga styled sets
     int source = -1;                    // which of them it is
     float offset = 0;                   // the constant part of an FM voice, taken out

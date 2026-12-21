@@ -15,6 +15,7 @@
 #include <windows.h>
 #endif
 
+#include "chipexport.hpp"
 #include "pack.hpp"
 #include "player.hpp"
 #include "presets.hpp"
@@ -181,6 +182,10 @@ void render(const std::vector<std::string>& args) {
         std::filesystem::create_directories(toPath(files[1]), error);
         const int count = cw::exportStems(song, synth, files[1], toText(toPath(files[0]).stem()), stemFormat);
         std::printf("wrote %d files\n", count);
+    } else if (const std::string type = toText(toPath(files[1]).extension());
+               type == ".vgm" || type == ".VGM" || type == ".nsf" || type == ".NSF") {
+        cw::exportChip(song, synth, files[1]);
+        std::puts("wrote the chip file");
     } else if (const std::string ending = toText(toPath(files[1]).extension()); ending == ".xm" || ending == ".XM") {
         cw::saveXm(*song, synth, files[1]);
         std::puts("wrote the module");

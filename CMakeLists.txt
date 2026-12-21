@@ -18,7 +18,7 @@ if(MINGW)  # nothing to install beside the programs
 endif()
 
 add_library(chipcore STATIC
-  src/core/config.cpp src/core/consoles.cpp src/core/encode.cpp src/core/effects.cpp src/core/engines.cpp src/core/eq.cpp src/core/files.cpp src/core/impulse.cpp src/core/inflate.cpp src/core/metronome.cpp src/core/spc.cpp src/core/vgm.cpp src/core/xmwrite.cpp src/core/pack.cpp src/core/library.cpp src/core/tune.cpp src/core/tracker.cpp
+  src/core/config.cpp src/core/consoles.cpp src/core/encode.cpp src/core/effects.cpp src/core/engines.cpp src/core/eq.cpp src/core/files.cpp src/core/impulse.cpp src/core/inflate.cpp src/core/metronome.cpp src/core/spc.cpp src/core/vgm.cpp src/core/chipexport.cpp src/core/xmwrite.cpp src/core/pack.cpp src/core/library.cpp src/core/tune.cpp src/core/tracker.cpp
     src/core/nsf.cpp src/core/skin.cpp src/core/gbs.cpp src/core/midiwrite.cpp src/core/presets.cpp src/core/midiin.cpp src/core/playlist.cpp src/core/update.cpp src/core/visual.cpp src/core/instruments.cpp src/core/midi.cpp src/core/player.cpp
   src/core/soundfont.cpp src/core/synth.cpp src/core/text.cpp)
 if(NOT WIN32)
@@ -80,7 +80,7 @@ target_link_libraries(core_tests PRIVATE chipcore)
 foreach(group
     regressions listsAndSettings timeAndCurves singing moduleExport cartridgeChips
     compressedFiles skinFiles modules libraryAndFading instruments composing
-    editingAndSaving mixing updates consoleSound playlistAndVisuals soundOptions hardwareLimits noteEffects video
+    editingAndSaving mixing updates consoleSound playlistAndVisuals soundOptions hardwareLimits noteEffects chipExport video
     exports engines soundFonts extraFeatures playback famicomSet amigaSet
     snesSet genesisSet gameBoySet gbaSet x16Set triangleSet
     commodore64Set pcEngineSet masterSystemSet)

@@ -26,7 +26,7 @@ constexpr int kScope = 1024;
 constexpr int kBaseWidth = 900, kBaseHeight = 640;  // window size the layout is designed for
 
 // What a file dialog was opened for.
-enum class Pick { Open, AddFiles, AddFolder, SoundFont, Export, Video, ConvertFolder, StemFolder, SaveSong, SaveTake, SaveList, ExportXm, ImportPack, ExportPack, Background, LibraryFolder, Count };
+enum class Pick { Open, AddFiles, AddFolder, SoundFont, Export, Video, ConvertFolder, StemFolder, SaveSong, SaveTake, SaveList, ExportXm, ExportVgm, ExportNsf, ImportPack, ExportPack, Background, LibraryFolder, Count };
 
 struct App;
 struct Ticket {

@@ -933,6 +933,7 @@ void Synth::renderBlock(float* stereo, int frames) {
             if (own->arpLength > 1) arp = own->arp[size_t(v.age * own->arpRate) % own->arpLength];
         }
         const double note = v.key + in.transpose + arp + bend + detune + tune + vib + (v.drum ? 0 : fxPitch(v.fx, v.age));
+        v.pitch = float(note);
         const double step = 440.0 * std::pow(2.0, (note - 69) / 12) * dt;
         const Wave& w = scc ? userWaves_[v.userWave] : own ? own->wave : in.wave == kCustomWave ? settings_.custom : wave(in.wave);
         const double index = fm ? in.index * (in.indexSustain + (1 - in.indexSustain) *
@@ -1013,6 +1014,7 @@ void Synth::renderBlock(float* stereo, int frames) {
                     // A drum's pitch drops fast at first, then settles.
                     const double drop = in.natural ? 1 - std::exp(-5 * progress) : progress;
                     const double hz = in.pitch + (in.pitchEnd - in.pitch) * drop;
+                    v.toneHz = float(hz);
                     v.phase += hz * dt;
                     v.phase -= std::floor(v.phase);
                     tone = oscillator(v.phase, hz * dt);
@@ -1138,6 +1140,7 @@ void Synth::renderBlock(float* stereo, int frames) {
             } else if (in.steps > 0 && !scc && !fm) {
                 amp = std::ceil(amp * in.steps - 0.001f) / in.steps;  // up, so quiet notes do not vanish
             }
+            v.loud = amp;
             // The chip sets are level matched to the wavetable one.
             // Set order: Full, Pulse, Chip, NES, Amiga, SNES, Genesis, GB, GBA, X16, SF2, Triangle, own, C64, PC Engine, SMS.
             static constexpr float kTrim[] = {1, 1, 1, .92f, .97f, 1.18f, .80f, .96f, .95f, .72f, 1, .78f, .9f, .9f, .85f, .75f};

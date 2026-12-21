@@ -9,6 +9,7 @@
 #include <fstream>
 #include <vector>
 
+#include "chipexport.hpp"
 #include "config.hpp"
 #include "encode.hpp"
 #include "files.hpp"
@@ -673,6 +674,83 @@ static void noteEffects() {
         s.message(0, 0x90, 60, 100);
         for (const auto& v : s.voices())
             if (v.stage != Voice::Stage::Off) CHECK(v.inst.duty == 0.125f && v.inst.pwm == 0);
+    }
+}
+
+static void chipExport() {
+    Song song = newSong(120, 1);
+    std::vector<Note> notes{{0, 0.6f, 0, 69, 110}, {1, 1.2f, 9, 36, 110}};
+    const auto made = std::make_shared<const Song>(withNotes(song, notes));
+    // Rising edges a second, over a stretch of what the file plays.
+    auto pitch = [](const std::shared_ptr<const Module>& module, double* after) {
+        auto tune = module->open(48000, 0);
+        std::vector<float> out(2 * 48000 / 2);
+        tune->render(out.data(), 4800, 1);
+        tune->render(out.data(), 24000, 1);
+        float middle = 0;
+        for (size_t i = 0; i < out.size(); i += 2) middle += out[i] / 24000;
+        int rises = 0;
+        bool high = false;
+        for (size_t i = 0; i < out.size(); i += 2) {
+            if (!high && out[i] - middle > 0.02f) high = true, ++rises;
+            else if (high && out[i] - middle < -0.02f) high = false;
+        }
+        tune->render(out.data(), 14400, 1);
+        tune->render(out.data(), 4800, 1);  // 0.9 to 1.0 s: between the notes
+        float least = 1, most = -1;
+        for (size_t i = 0; i < 2 * 4800; i += 2) least = std::min(least, out[i]), most = std::max(most, out[i]);
+        *after = most - least;
+        return rises * 2;
+    };
+    for (InstrumentSet set : {InstrumentSet::Famicom, InstrumentSet::GameBoy, InstrumentSet::MasterSystem,
+                              InstrumentSet::Genesis}) {
+        Synth synth;
+        Settings s;
+        s.instruments = set;
+        synth.setSettings(s);
+        synth.message(0, 0xC0, 80, 0);
+        CHECK(canExportVgm(s));
+        const auto module = parseVgm(makeVgm(made, synth));
+        CHECK(module != nullptr);
+        double after = 1;
+        const int heard = pitch(module, &after);
+        std::printf("  set %d: %d Hz, %.3f between the notes\n", int(set), heard, after);
+        CHECK(heard > 425 && heard < 455);
+        CHECK(after < 0.02);
+        if (set != InstrumentSet::Famicom) continue;
+        const auto nsf = parseNsf(makeNsf(made, synth));
+        CHECK(nsf != nullptr);
+        after = 1;
+        const int same = pitch(nsf, &after);
+        CHECK(same > 425 && same < 455);
+        CHECK(after < 0.02);
+    }
+    {   // A long song runs through several banks of the NSF file.
+        std::vector<Note> many;
+        for (int i = 0; i < 1200; ++i) many.push_back({i * 0.1f, i * 0.1f + 0.08f, 0, uint8_t(60 + i % 24), 100});
+        many.push_back({121, 122, 0, 69, 110});
+        const auto longOne = std::make_shared<const Song>(withNotes(newSong(120, 61), many));
+        Synth synth;
+        Settings s;
+        s.instruments = InstrumentSet::Famicom;
+        synth.setSettings(s);
+        synth.message(0, 0xC0, 80, 0);
+        const auto data = makeNsf(longOne, synth);
+        CHECK(data.size() > 0x80 + 3 * 4096);
+        auto tune = parseNsf(data)->open(48000, 0);
+        tune->skip(121.2, 1);
+        std::vector<float> out(2 * 24000);
+        tune->render(out.data(), 24000, 1);
+        float most = 0;
+        for (size_t i = 0; i < out.size(); ++i) most = std::max(most, std::abs(out[i]));
+        CHECK(most > 0.05f);
+    }
+    {   // Other sets have no chip to write for.
+        Synth synth;
+        bool refused = false;
+        try { makeVgm(made, synth); }
+        catch (const std::runtime_error&) { refused = true; }
+        CHECK(refused);
     }
 }
 
@@ -2006,6 +2084,7 @@ const struct { const char* name; void (*run)(); } kGroups[] = {
     {"consoleSound", consoleSound},
     {"playlistAndVisuals", playlistAndVisuals},
     {"noteEffects", noteEffects},
+    {"chipExport", chipExport},
     {"soundOptions", soundOptions},
     {"hardwareLimits", hardwareLimits},
     {"video", video},

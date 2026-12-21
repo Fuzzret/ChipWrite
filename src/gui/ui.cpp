@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "chipexport.hpp"
 #include "app.hpp"
 #include "skinview.hpp"
 #include "imgui.h"
@@ -169,6 +170,15 @@ void transport(App& app) {
         ImGui::BeginDisabled(p.tune() != nullptr);
         if (ImGui::Selectable(tr("A tracker module (.xm)..."))) showDialog(app, Pick::ExportXm);
         ImGui::EndDisabled();
+        const cw::Settings& sound = p.synth.settings();
+        ImGui::BeginDisabled(p.tune() != nullptr || !cw::canExportVgm(sound));
+        if (ImGui::Selectable(tr("A sound chip log (.vgm)..."))) showDialog(app, Pick::ExportVgm);
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s", tr("For the Famicom, Game Boy, Master System and Genesis sets."));
+        ImGui::BeginDisabled(p.tune() != nullptr || !cw::canExportNsf(sound));
+        if (ImGui::Selectable(tr("A Famicom music file (.nsf)..."))) showDialog(app, Pick::ExportNsf);
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s", tr("For the Famicom set."));
         ImGui::SeparatorText(tr("Stems: one file per channel"));
         const auto& formats = cw::exportFormats();
         for (int i = 0; i < int(formats.size()); ++i)

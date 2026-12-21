@@ -51,7 +51,8 @@ makes the same zips locally.
   `--genesis`, `--gameboy`, `--x16`, `--c64`, `--pcengine`, `--sms`, `--triangle`, `--sf2 font.sf2`, `--pack`), a saved
   `--preset`, `--limits`, `--tempo`, `--transpose`, `--mute`, `--only`, `--normalize`, `--rate`,
   `--track` and `--length` for console rips, and `--stems` for one file per channel.
-  Run it without arguments for the list. An `.xm` output writes a tracker module.
+  Run it without arguments for the list. An `.xm` output writes a tracker module, and `.vgm` or `.nsf` a file for
+  the console's sound chips.
 
 ## Layout
 
@@ -87,6 +88,8 @@ makes the same zips locally.
   other players leave them out
 - Recording from a MIDI keyboard, with a metronome and snapping to the beat
 - Export to a tracker module (.xm), with the instruments as samples
+- Export for the real sound chips: VGM for the Famicom, Game Boy, Master System and
+  Genesis sets, and NSF for the Famicom one
 - Skins that change the whole look, including your own with a background picture
   (Settings, Look, Open skins folder)
 - Plays tracker modules (MOD, XM, S3M, IT) and console rips (NSF, GBS, SPC, VGM and VGZ),

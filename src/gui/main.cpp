@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 
+#include "chipexport.hpp"
 #include "app.hpp"
 #include "skinview.hpp"
 #include "imgui.h"
@@ -167,6 +168,8 @@ void SDLCALL onPicked(void* userdata, const char* const* files, int filter) {
         paths[0] += ".mid";
     if (ticket.pick == Pick::SaveList && !cw::isPlaylistFile(paths[0])) paths[0] += ".m3u8";
     if (ticket.pick == Pick::ExportXm && !endsWith(paths[0], ".xm")) paths[0] += ".xm";
+    if (ticket.pick == Pick::ExportVgm && !endsWith(paths[0], ".vgm")) paths[0] += ".vgm";
+    if (ticket.pick == Pick::ExportNsf && !endsWith(paths[0], ".nsf")) paths[0] += ".nsf";
     if (ticket.pick == Pick::ExportPack && !endsWith(paths[0], ".cwpack")) paths[0] += ".cwpack";
     std::lock_guard<std::mutex> g(ticket.app->dialogLock);
     ticket.app->picked.emplace_back(ticket.pick, std::move(paths));
@@ -345,6 +348,15 @@ void startXm(App& app, const std::string& path) {
     });
 }
 
+void startChip(App& app, const std::string& path) {
+    auto [song, synth] = snapshot(app);
+    if (!song) return;
+    startJob(app, [song = song, synth = synth, path] {
+        cw::exportChip(song, *synth, path);
+        return tr("Saved ") + path;
+    });
+}
+
 void startExport(App& app, const std::string& path) {
     auto [song, synth] = snapshot(app);
     if (!song) return;
@@ -380,6 +392,8 @@ void handlePicks(App& app) {
                                                                      : tr("Could not save ") + paths[0]);
                 break;
             case Pick::ExportXm: startXm(app, paths[0]); break;
+            case Pick::ExportVgm:
+            case Pick::ExportNsf: startChip(app, paths[0]); break;
             case Pick::ImportPack: importPack(app, paths[0]); break;
             case Pick::Background: loadBackground(app, paths[0]); break;
             case Pick::LibraryFolder:
@@ -527,6 +541,8 @@ void showDialog(App& app, Pick pick) {
         {"Songs", songs.c_str()}, {"Playlists", "m3u;m3u8"}, {"All files", "*"}};
     static const SDL_DialogFileFilter lists[] = {{"Playlist", "m3u8"}};
     static const SDL_DialogFileFilter xm[] = {{"Tracker module", "xm"}};
+    static const SDL_DialogFileFilter vgm[] = {{"VGM log", "vgm"}};
+    static const SDL_DialogFileFilter nsf[] = {{"NSF music", "nsf"}};
     static const SDL_DialogFileFilter font[] = {{"SoundFont", "sf2;sf3"}};
     static const SDL_DialogFileFilter video[] = {{"MP4 video", "mp4"}};
     static const SDL_DialogFileFilter packs[] = {{"Instrument pack", "cwpack"}};
@@ -542,6 +558,8 @@ void showDialog(App& app, Pick pick) {
         case Pick::AddFiles: SDL_ShowOpenFileDialog(onPicked, ticket, app.window, midi, 3, nullptr, true); break;
         case Pick::SaveList: SDL_ShowSaveFileDialog(onPicked, ticket, app.window, lists, 1, nullptr); break;
         case Pick::ExportXm: SDL_ShowSaveFileDialog(onPicked, ticket, app.window, xm, 1, nullptr); break;
+        case Pick::ExportVgm: SDL_ShowSaveFileDialog(onPicked, ticket, app.window, vgm, 1, nullptr); break;
+        case Pick::ExportNsf: SDL_ShowSaveFileDialog(onPicked, ticket, app.window, nsf, 1, nullptr); break;
         case Pick::AddFolder:
         case Pick::ConvertFolder:
         case Pick::LibraryFolder:
