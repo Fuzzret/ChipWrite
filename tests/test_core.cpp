@@ -530,6 +530,81 @@ static void playlistAndVisuals() {
     }
 }
 
+static void hardwareLimits() {
+    Settings cfg;
+    cfg.instruments = InstrumentSet::Famicom;
+    cfg.drums = DrumSet::Famicom;
+    cfg.hardwareLimits = true;
+    std::vector<float> buffer(2 * 128);
+    auto sounding = [](const Synth& s) {
+        std::vector<int> keys;
+        for (const auto& v : s.voices())
+            if (v.stage != Voice::Stage::Off && !v.silenced) keys.push_back(v.key);
+        std::sort(keys.begin(), keys.end());
+        return keys;
+    };
+    {   // Three notes on two pulse channels: the top stays, the others take turns.
+        Synth s;
+        s.setSettings(cfg);
+        for (int key : {60, 64, 67}) s.message(0, 0x90, key, 100);
+        bool sixty = false, sixtyFour = false;
+        for (int i = 0; i < 100; ++i) {
+            s.render(buffer.data(), 128);
+            const auto keys = sounding(s);
+            CHECK(keys.size() == 2 && keys[1] == 67);
+            sixty = sixty || keys[0] == 60;
+            sixtyFour = sixtyFour || keys[0] == 64;
+        }
+        CHECK(sixty && sixtyFour);
+        s.message(0, 0x80, 64, 0);  // two notes fit, and the released one gives way
+        s.render(buffer.data(), 128);
+        CHECK((sounding(s) == std::vector<int>{60, 67}));
+        s.message(0, 0xB0, 64, 127);  // a note the pedal holds gives way to keys
+        s.message(0, 0x80, 60, 0);
+        s.message(0, 0x90, 72, 100);
+        s.render(buffer.data(), 128);
+        CHECK((sounding(s) == std::vector<int>{67, 72}));
+        s.message(0, 0xB0, 64, 0);
+        s.message(0, 0x80, 72, 0);
+        s.message(0, 0x90, 60, 100);
+        s.message(0, 0x90, 64, 100);
+        cfg.hardwareLimits = false;
+        s.setSettings(cfg);
+        for (int i = 0; i < 200; ++i) s.render(buffer.data(), 128);  // let the tails end
+        s.render(buffer.data(), 128);
+        CHECK(sounding(s).size() == 3);
+        cfg.hardwareLimits = true;
+    }
+    {   // The C64's drums take one of its three voices.
+        cfg.instruments = InstrumentSet::Commodore64;
+        cfg.drums = DrumSet::Commodore64;
+        Synth s;
+        s.setSettings(cfg);
+        s.message(0, 0xC0, 19, 0);  // an organ, which holds
+        for (int key : {48, 60, 64}) s.message(0, 0x90, key, 100);
+        s.render(buffer.data(), 128);
+        CHECK(sounding(s).size() == 3);
+        s.message(0, 0x99, 42, 100);
+        s.message(0, 0x99, 36, 100);
+        s.render(buffer.data(), 128);
+        for (int i = 0; i < 4; ++i) s.render(buffer.data(), 128);  // the hat fades out
+        const auto keys = sounding(s);  // the kick beats the hat, and the chord shares what is left
+        CHECK(keys.size() == 3 && keys[0] == 36 && keys[2] == 64);
+        for (int i = 0; i < 800; ++i) s.render(buffer.data(), 128);
+        CHECK((sounding(s) == std::vector<int>{48, 60, 64}));
+    }
+    {   // Saved with the rest of the sound.
+        SoundPreset a, b;
+        a.channelEngine.fill(-1);
+        b.channelEngine.fill(-1);
+        b.synth.hardwareLimits = true;
+        CHECK(withTone(a, b).synth.hardwareLimits);
+        Config c;
+        c.synth.hardwareLimits = true;
+        CHECK(configText(c).find("hardwarelimits=1") != std::string::npos);
+    }
+}
+
 static void soundOptions() {
     {   // Comparing two sounds changes the instruments and leaves the rest alone.
         SoundPreset a, b;
@@ -1860,6 +1935,7 @@ const struct { const char* name; void (*run)(); } kGroups[] = {
     {"consoleSound", consoleSound},
     {"playlistAndVisuals", playlistAndVisuals},
     {"soundOptions", soundOptions},
+    {"hardwareLimits", hardwareLimits},
     {"video", video},
     {"exports", exports},
     {"engines", engines},

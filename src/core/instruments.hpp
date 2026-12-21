@@ -11,6 +11,17 @@ enum class InstrumentSet { Full, Pulse, Chip, Famicom, Amiga, Snes, Genesis, Gam
 enum class DrumSet { Standard, Noise, Famicom, Amiga, Snes, Genesis, GameBoy, Gba, X16, Commodore64, PcEngine, MasterSystem };
 DrumSet matchingDrums(InstrumentSet set);  // the kit of the same machine, else Standard
 
+// How many notes a machine could sound at once.
+struct Hardware {
+    int main = 0;       // tone channels; 0: no real machine, so no limit
+    int second = 0;     // channels of a second kind, which only some sounds use
+    int drums = 0;      // drum channels of their own, or with `shared` the most drums may take
+    bool shared = false;  // drums play on the tone channels
+};
+Hardware hardware(InstrumentSet set);
+struct Instrument;
+bool usesSecond(InstrumentSet set, const Instrument& instrument);  // which kind it plays on
+
 using Wave = std::array<int8_t, 32>;
 
 enum WaveId {

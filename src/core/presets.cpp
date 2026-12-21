@@ -22,6 +22,7 @@ SoundPreset withTone(SoundPreset base, const SoundPreset& tone) {
     base.synth.pack = tone.synth.pack;
     base.synth.params = tone.synth.params;
     base.synth.custom = tone.synth.custom;
+    base.synth.hardwareLimits = tone.synth.hardwareLimits;
     base.pack = tone.pack;
     base.channelEngine = tone.channelEngine;
     return base;

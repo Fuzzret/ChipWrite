@@ -69,6 +69,7 @@ Config loadConfig(const std::string& utf8Path) {
         else if (key == "detune") number(value, c.synth.detuneCents, 0, 20);
         else if (key == "envelopes" && n >= 0) c.synth.envelopes = n != 0;
         else if (key == "mono" && n >= 0) c.synth.mono = n != 0;
+        else if (key == "hardwarelimits" && n >= 0) c.synth.hardwareLimits = n != 0;
         else if (key == "lowpass") number(value, c.synth.lowpassHz, 0, 96000);
         else if (key == "volume") number(value, c.volume, 0, 1);
         else if (key == "loop" && n >= 0) c.loop = n != 0;
@@ -149,6 +150,7 @@ std::string configText(const Config& c) {
     put("detune", c.synth.detuneCents);
     put("envelopes", c.synth.envelopes);
     put("mono", c.synth.mono);
+    put("hardwarelimits", c.synth.hardwareLimits);
     put("lowpass", c.synth.lowpassHz);
     put("volume", c.volume);
     put("loop", c.loop);

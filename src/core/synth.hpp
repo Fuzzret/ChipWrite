@@ -32,6 +32,7 @@ struct Settings {
     bool envelopes = true;      // false: notes hold at full level, like the bare chip
     std::shared_ptr<const InstrumentPack> pack;  // the user's own instruments, if any
     bool mono = false;
+    bool hardwareLimits = false;  // console sets: only as many notes as the machine had
     float lowpassHz = 0;        // 0 disables the filter
     float masterGain = 0.16f;
     float reverb = 1.0f;        // scales every channel's CC91 send
@@ -92,6 +93,7 @@ struct Voice {
     double samplePos = 0;
     float modLevel = 0, tremolo = 1, filter = 0;  // SoundFont: modulation envelope, and as the last block ended
     bool fading = false;                          // SoundFont: ends in a few milliseconds
+    bool silenced = false;      // no hardware channel for it just now
     const Sample* recording = nullptr;  // set for the SNES and Amiga styled sets
     int source = -1;                    // which of them it is
     float offset = 0;                   // the constant part of an FM voice, taken out
@@ -166,6 +168,7 @@ private:
     Instrument instrumentFor(int channel, int key, bool drum) const;
     bool fontActive(int channel) const;
     Voice* allocate(bool full);
+    void shareChannels();
     bool startFontVoices(int channel, int key, int velocity);
     void renderBlock(float* stereo, int frames);
     void renderFontVoice(Voice& v, float* stereo, int frames, float& peak);
@@ -182,6 +185,7 @@ private:
     std::array<double, kVoices> chaseStart_{};
     float lpLeft_ = 0, lpRight_ = 0;
     double lfo_ = 0;
+    uint64_t clock_ = 0;  // samples rendered, which paces the arpeggios
     bool sccMode_ = false;
     std::array<Wave, 128> userWaves_{};
     std::array<bool, 128> userDefined_{};

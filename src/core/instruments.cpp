@@ -424,6 +424,28 @@ DrumSet matchingDrums(InstrumentSet set) {
     return DrumSet::Standard;
 }
 
+Hardware hardware(InstrumentSet set) {
+    switch (set) {
+        case InstrumentSet::Famicom: return {2, 1, 2, false};  // pulses and triangle; noise and samples
+        case InstrumentSet::GameBoy: return {2, 1, 1, false};  // pulses and wave; noise
+        case InstrumentSet::MasterSystem: return {3, 0, 1, false};
+        case InstrumentSet::Genesis: return {6, 0, 2, false};  // FM; samples and noise
+        case InstrumentSet::X16: return {16, 8, 4, false};     // PSG and FM
+        case InstrumentSet::Commodore64: return {3, 0, 1, true};
+        case InstrumentSet::Amiga: return {4, 0, 2, true};
+        case InstrumentSet::PcEngine: return {6, 0, 2, true};
+        case InstrumentSet::Snes: case InstrumentSet::Gba: return {8, 0, 3, true};
+        default: return {};
+    }
+}
+
+bool usesSecond(InstrumentSet set, const Instrument& in) {
+    if (set == InstrumentSet::Famicom) return in.wave == kNesTriangle;
+    if (set == InstrumentSet::GameBoy) return in.wave >= kGbBass && in.wave <= kGbSaw;
+    if (set == InstrumentSet::X16) return in.osc == Osc::Fm4;
+    return false;
+}
+
 Instrument percussion(DrumSet set, int key) {
     Instrument i;
     switch (key) {

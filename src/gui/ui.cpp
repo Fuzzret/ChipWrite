@@ -632,6 +632,10 @@ void soundSettings(App& app, cw::Settings& s, bool& changed) {
     changed |= ImGui::SliderFloat(tr("Detune (cents)"), &s.detuneCents, 0, 20, "%.0f");
     changed |= ImGui::Checkbox(tr("Envelopes"), &s.envelopes);
     changed |= ImGui::Checkbox(tr("Mono output"), &s.mono);
+    ImGui::BeginDisabled(cw::hardware(s.instruments).main == 0 || s.engine != cw::Engine::Wavetable);
+    changed |= ImGui::Checkbox(tr("Hardware note limits"), &s.hardwareLimits);
+    ImGui::SetItemTooltip("%s", tr("Plays only as many notes at once as the real machine could.\nChords that do not fit become fast arpeggios."));
+    ImGui::EndDisabled();
     bool filter = s.lowpassHz > 0;
     if (ImGui::Checkbox(tr("Low-pass filter"), &filter)) { s.lowpassHz = filter ? 8000.0f : 0.0f; changed = true; }
     if (filter)

@@ -9,6 +9,7 @@ namespace cw {
 namespace {
 constexpr double kTau = 6.283185307179586;
 constexpr int kBlock = 128;  // pitch, tone and filters move this often, in samples
+constexpr int kArpRate = 30;  // notes a second when they take turns on one channel
 
 const SmoothWave& smoothWave(int id) {
     static const std::vector<SmoothWave> waves = [] {
@@ -727,7 +728,85 @@ void Synth::render(float* stereo, int frames) {
     for (; frames > 0; frames -= kBlock, stereo += kBlock * 2) renderBlock(stereo, std::min(frames, kBlock));
 }
 
+// Decides which voices have a hardware channel for this block. When a chord has
+// more notes than there are channels, the top note keeps one to itself, then the
+// bottom one, and the others take turns on the last: the chiptune arpeggio.
+void Synth::shareChannels() {
+    const Hardware machine = hardware(settings_.instruments);
+    const bool limited = settings_.hardwareLimits && machine.main > 0;
+    std::array<Voice*, kVoices> tones[2], drums;
+    int toneCount[2] = {0, 0}, drumCount = 0;
+    for (auto& v : voices_) {
+        v.silenced = false;
+        if (!limited || v.stage == Voice::Stage::Off || v.region || v.userWave >= 0 || v.kind != Engine::Wavetable)
+            continue;
+        if (!v.drum) {
+            const int kind = usesSecond(settings_.instruments, v.inst) ? 1 : 0;
+            tones[kind][size_t(toneCount[kind]++)] = &v;
+        } else if (v.stage != Voice::Stage::Release) {
+            drums[size_t(drumCount++)] = &v;
+        }
+    }
+    if (!limited) return;
+
+    // A new hit takes over from an old one; of hits together, the weightier wins.
+    auto rank = [](int key) {
+        if (key == 35 || key == 36) return 0;
+        if (key == 38 || key == 40) return 1;
+        return key >= 41 && key <= 50 && key != 42 && key != 44 && key != 46 && key != 49 ? 2 : 3;
+    };
+    std::sort(drums.begin(), drums.begin() + drumCount, [&](const Voice* a, const Voice* b) {
+        const int ageA = int(a->age * 100), ageB = int(b->age * 100);
+        if (ageA != ageB) return ageA < ageB;
+        return rank(a->key) != rank(b->key) ? rank(a->key) < rank(b->key) : a->serial > b->serial;
+    });
+    for (int i = machine.drums; i < drumCount; ++i) cut(*drums[size_t(i)]);
+    drumCount = std::min(drumCount, machine.drums);
+
+    for (int kind = 0; kind < 2; ++kind) {
+        int free = kind ? machine.second : machine.main;
+        auto* first = tones[kind].data();
+        auto* last = first + toneCount[kind];
+        // Keys still down come first; release tails and pedalled notes fill what is spare, newest first.
+        auto* tails = std::partition(first, last, [](const Voice* v) { return v->held; });
+        int held = int(tails - first);
+        if (machine.shared && kind == 0) {
+            // A drum that has mostly died away gives its channel back if a note wants it.
+            for (int i = 0; i < drumCount; ++i)
+                if (held > free - drumCount && drums[size_t(i)]->stage == Voice::Stage::Decay &&
+                    drums[size_t(i)]->level < 0.15f) {
+                    cut(*drums[size_t(i)]);
+                    drums[size_t(i--)] = drums[size_t(--drumCount)];
+                }
+            free -= drumCount;
+        }
+        if (held <= free) {
+            std::sort(tails, last, [](const Voice* a, const Voice* b) { return a->serial > b->serial; });
+            for (auto* v = tails + std::min<ptrdiff_t>(free - held, last - tails); v < last; ++v) (*v)->silenced = true;
+            continue;
+        }
+        for (auto* v = tails; v < last; ++v) (*v)->silenced = true;
+        std::sort(first, tails, [](const Voice* a, const Voice* b) {
+            return a->key != b->key ? a->key < b->key : a->serial > b->serial;
+        });
+        // Two parts on the same note need only one channel.
+        std::array<Voice*, kVoices> notes;
+        int count = 0;
+        for (auto* v = first; v < tails; ++v) {
+            if (count && notes[size_t(count - 1)]->key == (*v)->key) (*v)->silenced = true;
+            else notes[size_t(count++)] = *v;
+        }
+        if (count <= free) continue;
+        int low = 0, high = count - 1;
+        for (int own = 0; own < free - 1; ++own) own % 2 ? ++low : --high;
+        const int turns = high - low + 1;
+        const int now = low + int(clock_ / uint64_t(rate_ / kArpRate) % uint64_t(turns));
+        for (int i = low; i <= high; ++i) notes[size_t(i)]->silenced = i != now || free <= 0;
+    }
+}
+
 void Synth::renderBlock(float* stereo, int frames) {
+    shareChannels();
     std::fill(stereo, stereo + frames * 2, 0.0f);
     const double dt = 1.0 / rate_;
     const float smooth = float(1 - std::exp(-dt / 0.004));  // 4 ms, avoids zipper noise
@@ -744,7 +823,7 @@ void Synth::renderBlock(float* stereo, int frames) {
         }
         const Channel& c = channels_[v.channel];
         const Instrument& in = v.inst;
-        const float target = audible(v.channel) ? channelGain(v.channel) : 0.0f;
+        const float target = audible(v.channel) && !v.silenced ? channelGain(v.channel) : 0.0f;
         if (v.gain < 0) v.gain = target;
         double pan = (std::clamp(c.pan, 1, 127) - 1) / 126.0;
         // Some machines could only place a voice in a few positions.
@@ -1010,6 +1089,7 @@ void Synth::renderBlock(float* stereo, int frames) {
         tracePos_ = (tracePos_ + frames) % kTraceSize;
     }
     lfo_ = std::fmod(lfo_ + 5.5 * frames * dt, 1.0);
+    clock_ += uint64_t(frames);
     for (int i = 0; i < kChannels; ++i)
         meter_[i] = std::max(peak[i], meter_[i] * float(std::exp(-frames * dt / 0.15)));
 

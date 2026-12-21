@@ -80,7 +80,7 @@ target_link_libraries(core_tests PRIVATE chipcore)
 foreach(group
     regressions listsAndSettings timeAndCurves singing moduleExport cartridgeChips
     compressedFiles skinFiles modules libraryAndFading instruments composing
-    editingAndSaving mixing updates consoleSound playlistAndVisuals soundOptions video
+    editingAndSaving mixing updates consoleSound playlistAndVisuals soundOptions hardwareLimits video
     exports engines soundFonts extraFeatures playback famicomSet amigaSet
     snesSet genesisSet gameBoySet gbaSet x16Set triangleSet
     commodore64Set pcEngineSet masterSystemSet)

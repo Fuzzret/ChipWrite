@@ -49,7 +49,7 @@ makes the same zips locally.
   extension picks the format. Options can be combined: an engine (`--fm`, `--analog`,
   `--phase`, `--pluck`, `--organ`), an instrument set (`--nes`, `--amiga`, `--snes`,
   `--genesis`, `--gameboy`, `--x16`, `--c64`, `--pcengine`, `--sms`, `--triangle`, `--sf2 font.sf2`, `--pack`), a saved
-  `--preset`, `--tempo`, `--transpose`, `--mute`, `--only`, `--normalize`, `--rate`,
+  `--preset`, `--limits`, `--tempo`, `--transpose`, `--mute`, `--only`, `--normalize`, `--rate`,
   `--track` and `--length` for console rips, and `--stems` for one file per channel.
   Run it without arguments for the list. An `.xm` output writes a tracker module.
 
@@ -100,6 +100,8 @@ makes the same zips locally.
 - Stem export, one file per channel
 - Equalizer, loudness levelling, transpose, tempo slider and saved sound presets
 - Compare two sounds, A and B, while a song plays
+- Optional hardware note limits for the console sets: only as many notes as the machine
+  had channels, with chords that do not fit played as fast arpeggios
 - Mini player, media keys, "Open with" for MIDI files and a single window
 - Updates: tells of a new release at startup and installs it on request, both for the
   installed program and an unzipped one (Windows; the check can be turned off in Help)

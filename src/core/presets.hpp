@@ -14,8 +14,8 @@ struct SoundPreset {
     std::array<int, kChannels> channelEngine;
 };
 
-// `base` with the instruments of `tone`: its engine, sets, pack, drawn wave and
-// channel engines. Tempo, key, equalizer, effects and levels stay those of `base`.
+// `base` with the instruments of `tone`: its engine, sets, pack, drawn wave,
+// channel engines and hardware note limits. Tempo, key, equalizer, effects and levels stay those of `base`.
 SoundPreset withTone(SoundPreset base, const SoundPreset& tone);
 
 std::string presetName(const std::string& typed);  // safe as a file name; may be empty

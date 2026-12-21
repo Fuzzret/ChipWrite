@@ -38,6 +38,7 @@ int usage() {
         "--transpose <n>   semitones, -12 to 12\n"
         "--mute <list>     channels to leave out, such as 3,10\n"
         "--only <list>     the only channels to play\n"
+        "--limits          only as many notes at once as the console had\n"
         "--normalize       level out the loudness\n"
         "--rate <hz>       8000 to 192000; the usual is 48000\n"
         "--track <n>       which song of a console rip\n"
@@ -138,6 +139,8 @@ void render(const std::vector<std::string>& args) {
             mute = channelList(a, value());
         } else if (a == "--only") {
             only = channelList(a, value());
+        } else if (a == "--limits") {
+            s.hardwareLimits = true;
         } else if (a == "--normalize") {
             s.normalize = true;
         } else if (a == "--rate") {
