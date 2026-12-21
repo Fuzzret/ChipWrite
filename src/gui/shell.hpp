@@ -1,4 +1,4 @@
-// Desktop integration (Windows; elsewhere these do nothing).
+// Desktop integration. Elsewhere than Windows only programPath and restart do anything.
 #pragma once
 #include <cstdint>
 #include <string>

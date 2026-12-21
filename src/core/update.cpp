@@ -16,6 +16,13 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#else
+#include <csignal>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern "C" char** environ;
 #endif
 
 namespace cw {
@@ -181,6 +188,62 @@ std::vector<uint8_t> fetch(const wchar_t* host, const std::string& path, size_t 
     }
     return body;
 }
+const wchar_t* const kApiHost = L"api.github.com";
+const wchar_t* const kFileHost = L"github.com";
+#else
+// Elsewhere the system's curl does the talking, so no TLS library is linked in.
+// It is run directly, not through a shell.
+std::vector<uint8_t> fetch(const char* host, const std::string& path, size_t most, size_t size,
+                           const UpdateProgress& progress) {
+    // A download may take long, but not stand still; a question must be quick.
+    std::vector<std::string> words = {"curl", "--silent", "--fail", "--location", "--proto", "=https",
+                                      "--proto-redir", "=https", "--user-agent", "ChipWrite",
+                                      "--connect-timeout", "4"};
+    if (size) words.insert(words.end(), {"--speed-limit", "1", "--speed-time", "15"});
+    else words.insert(words.end(), {"--max-time", "8"});
+    words.push_back("https://" + std::string(host) + path);
+    std::vector<char*> arguments;
+    for (auto& w : words) arguments.push_back(w.data());
+    arguments.push_back(nullptr);
+
+    int ends[2];
+    if (pipe(ends)) throw std::runtime_error("GitHub could not be reached");
+    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
+    posix_spawn_file_actions_addclose(&actions, ends[1]);
+    pid_t child = 0;
+    const int failed = posix_spawnp(&child, "curl", &actions, nullptr, arguments.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(ends[1]);
+    if (failed) {
+        close(ends[0]);
+        throw std::runtime_error("The curl program is needed to reach GitHub");
+    }
+    std::vector<uint8_t> body, part(32768);
+    const char* stopped = nullptr;
+    for (;;) {
+        const ssize_t got = read(ends[0], part.data(), part.size());
+        if (got <= 0) break;
+        body.insert(body.end(), part.begin(), part.begin() + got);
+        if (body.size() > most) stopped = "The download is larger than it should be";
+        else if (progress && !progress(size ? double(body.size()) / double(size) : 0)) stopped = "Cancelled";
+        if (stopped) {
+            kill(child, SIGTERM);
+            break;
+        }
+    }
+    close(ends[0]);
+    int status = 0;
+    const bool waited = waitpid(child, &status, 0) == child;
+    if (stopped) throw std::runtime_error(stopped);
+    if (!waited || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        throw std::runtime_error("GitHub could not be reached");
+    return body;
+}
+const char* const kApiHost = "api.github.com";
+const char* const kFileHost = "github.com";
 #endif
 
 }  // namespace
@@ -276,37 +339,34 @@ std::string sha256(const std::vector<uint8_t>& data) {
 }
 
 Release latestRelease() {
-#ifdef _WIN32
 #if defined(CW_NO_MF)  // the Windows XP build, which is fetched by hand
     const std::string build;
 #elif defined(_WIN64)
     const std::string build = "windows-x64";
-#else
+#elif defined(_WIN32)
     const std::string build = "windows-x86";
+#elif defined(__APPLE__) && defined(__aarch64__)
+    const std::string build = "macos-arm64";
+#elif defined(__linux__) && defined(__x86_64__)
+    const std::string build = "linux-x64";
+#else
+    const std::string build;
 #endif
-    const auto body = fetch(L"api.github.com", "/repos/Fuzzret/ChipWrite/releases/latest", 1000000, 0, nullptr);
+    const auto body = fetch(kApiHost, "/repos/Fuzzret/ChipWrite/releases/latest", 1000000, 0, nullptr);
     Release release;
     if (!parseRelease(std::string(body.begin(), body.end()), release, build))
         throw std::runtime_error("GitHub's answer could not be read");
     return release;
-#else
-    throw std::runtime_error("Update checks are only available on Windows");
-#endif
 }
 
 std::vector<uint8_t> downloadRelease(const Release& release, const UpdateProgress& progress) {
     if (release.file.empty()) throw std::runtime_error("This release has to be downloaded by hand");
-#ifdef _WIN32
     const std::string tag = release.page.substr(release.page.find_last_of('/') + 1);
-    auto data = fetch(L"github.com", "/Fuzzret/ChipWrite/releases/download/" + tag + "/" + release.file,
+    auto data = fetch(kFileHost, "/Fuzzret/ChipWrite/releases/download/" + tag + "/" + release.file,
                       size_t(release.size), size_t(release.size), progress);
     if (data.size() != release.size || sha256(data) != release.sha256)
         throw std::runtime_error("The download was damaged on the way");
     return data;
-#else
-    (void)progress;
-    throw std::runtime_error("Updates are only available on Windows");
-#endif
 }
 
 namespace {
@@ -318,6 +378,13 @@ std::filesystem::path pathOf(const std::string& s) { return std::filesystem::pat
 
 std::filesystem::path with(std::filesystem::path path, const char* ending) { return path += ending; }
 
+// A program for Windows, Linux or macOS, by its first bytes.
+bool windowsProgram(const std::vector<uint8_t>& d) { return d.size() > 2 && d[0] == 'M' && d[1] == 'Z'; }
+bool unixProgram(const std::vector<uint8_t>& d) {
+    return d.size() > 4 && ((d[0] == 0x7F && d[1] == 'E' && d[2] == 'L' && d[3] == 'F') ||
+                            (d[0] == 0xCF && d[1] == 0xFA && d[2] == 0xED && d[3] == 0xFE));
+}
+
 }  // namespace
 
 void installRelease(const std::vector<uint8_t>& zip, const std::string& folder, const std::string& program) {
@@ -327,9 +394,10 @@ void installRelease(const std::vector<uint8_t>& zip, const std::string& folder, 
         // Releases hold plain files only. Anything else could write outside the folder.
         if (f.name.empty() || f.name[0] == '.' || f.name.find_first_of("/\\:*?\"<>|") != std::string::npos || f.data.empty())
             throw std::runtime_error("The update holds a file that was not expected");
-        if (f.name != "chipwrite.exe") continue;
-        complete = f.data.size() > 2 && f.data[0] == 'M' && f.data[1] == 'Z';
-        f.name = program;
+        if ((f.name == "chipwrite.exe" && windowsProgram(f.data)) || (f.name == "chipwrite" && unixProgram(f.data))) {
+            complete = true;
+            f.name = program;
+        }
     }
     if (!complete) throw std::runtime_error("The update does not hold the program");
 
@@ -344,6 +412,12 @@ void installRelease(const std::vector<uint8_t>& zip, const std::string& folder, 
         std::ofstream out(with(targets[i], kFresh), std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(files[i].data.data()), std::streamsize(files[i].data.size()));
         out.close();
+        if (unixProgram(files[i].data)) {  // the archive does not say which files may be run
+            using std::filesystem::perms;
+            std::filesystem::permissions(with(targets[i], kFresh),
+                                         perms::owner_all | perms::group_read | perms::group_exec |
+                                             perms::others_read | perms::others_exec, ignored);
+        }
         if (!out) {
             clear();
             throw std::runtime_error("The program's folder cannot be written to");

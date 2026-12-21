@@ -48,7 +48,7 @@ int usage() {
         "--format <ext>    for --stems; the usual is wav");
     std::printf("\noutput formats:");
     for (const auto& f : cw::exportFormats()) std::printf(" .%s", f.extension);
-    std::puts(" .xm (MIDI songs only)");
+    std::puts(" .xm .vgm .nsf (MIDI songs only)");
     return 2;
 }
 

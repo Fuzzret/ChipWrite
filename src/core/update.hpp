@@ -1,5 +1,5 @@
 // Finds a newer release on GitHub, downloads it, and puts it in the place of
-// the program that is running. Windows only; elsewhere these throw.
+// the program that is running. On Linux and macOS the system's curl downloads.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -40,7 +40,8 @@ std::vector<uint8_t> downloadRelease(const Release& release, const UpdateProgres
 
 // Replaces the program's files in `folder` by those in the zip; other files stay.
 // Running programs may be replaced: their old files are set aside, to be
-// removed later by cleanUpUpdate(). `program` is what chipwrite.exe is called there.
+// removed later by cleanUpUpdate(). `program` is what the zip's chipwrite (or
+// chipwrite.exe) is called there.
 // If anything fails, everything is put back and std::runtime_error thrown.
 void installRelease(const std::vector<uint8_t>& zip, const std::string& folder,
                     const std::string& program = "chipwrite.exe");

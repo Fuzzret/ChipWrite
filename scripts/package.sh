@@ -21,3 +21,7 @@ done
 
 tar -czf "$root/dist/$name.tar.gz" -C "$root/dist" "$name"
 echo "$root/dist/$name.tar.gz"
+# The same files without the folder, which the program's own updater takes.
+rm -f "$root/dist/$name.zip"
+(cd "$out" && zip -q -r "$root/dist/$name.zip" .)
+echo "$root/dist/$name.zip"

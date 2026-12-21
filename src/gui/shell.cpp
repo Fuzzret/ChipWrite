@@ -1,5 +1,7 @@
 #include "shell.hpp"
 
+#include <cstring>
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +15,15 @@
 #include <shlobj.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_system.h>
+#endif
+
+#ifndef _WIN32
+#include <spawn.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+extern "C" char** environ;
 #endif
 
 namespace shell {
@@ -117,7 +128,23 @@ std::string programPath() {
     const std::u8string s = std::filesystem::path(path).u8string();
     return std::string(s.begin(), s.end());
 #else
-    return {};
+    // Asked once: after an update the running file has another name.
+    static const std::string path = [] {
+        std::string found(32768, '\0');
+#ifdef __APPLE__
+        uint32_t size = uint32_t(found.size());
+        if (_NSGetExecutablePath(found.data(), &size)) return std::string();
+        found.resize(std::strlen(found.c_str()));
+#else
+        const ssize_t length = readlink("/proc/self/exe", found.data(), found.size());
+        if (length <= 0 || size_t(length) >= found.size()) return std::string();
+        found.resize(size_t(length));
+#endif
+        std::error_code error;
+        const auto real = std::filesystem::canonical(found, error);
+        return error ? found : real.string();
+    }();
+    return path;
 #endif
 }
 
@@ -157,8 +184,14 @@ bool restart(const std::vector<std::string>& arguments) {
     CloseHandle(process.hProcess);
     return true;
 #else
-    (void)arguments;
-    return false;
+    std::vector<std::string> words = {programPath()};
+    if (words.front().empty()) return false;
+    words.insert(words.end(), arguments.begin(), arguments.end());
+    std::vector<char*> list;
+    for (auto& w : words) list.push_back(w.data());
+    list.push_back(nullptr);
+    pid_t child = 0;
+    return posix_spawn(&child, words.front().c_str(), nullptr, nullptr, list.data(), environ) == 0;
 #endif
 }
 

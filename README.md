@@ -51,8 +51,8 @@ makes the same zips locally.
   `--genesis`, `--gameboy`, `--x16`, `--c64`, `--pcengine`, `--sms`, `--triangle`, `--sf2 font.sf2`, `--pack`), a saved
   `--preset`, `--limits`, `--tempo`, `--transpose`, `--mute`, `--only`, `--normalize`, `--rate`,
   `--track` and `--length` for console rips, and `--stems` for one file per channel.
-  Run it without arguments for the list. An `.xm` output writes a tracker module, and `.vgm` or `.nsf` a file for
-  the console's sound chips.
+  Run it without arguments for the list. An `.xm` output writes a tracker module, and
+  `.vgm` or `.nsf` a file for the console's sound chips.
 
 ## Layout
 
@@ -109,7 +109,8 @@ makes the same zips locally.
   had channels, with chords that do not fit played as fast arpeggios
 - Mini player, media keys, "Open with" for MIDI files and a single window
 - Updates: tells of a new release at startup and installs it on request, both for the
-  installed program and an unzipped one (Windows; the check can be turned off in Help)
+  installed program and an unzipped one; on Linux and macOS it needs `curl` (the check
+  can be turned off in Help)
 - Keyboard: Space, arrows, N/P, S, L, Ctrl+O, Ctrl+E, Ctrl+S, Ctrl+Z, Ctrl+Y, B, F1
 - FM mode: two operators, 16 parts, 36 melodic and 5 rhythm voices
 - Analog (subtractive), phase distortion, plucked string and additive organ engines

@@ -921,6 +921,16 @@ static void updates() {
     CHECK(!fails(zip({{"chipwrite.exe", "MZ new"}, {"README.md", "new notes"}})));
     CHECK(text("mine.exe") == "MZ new" && text("README.md") == "new notes" && text("song.mid") == "kept");
     CHECK(text("mine.exe.chipwrite-old") == "old program");
+    // The Linux and macOS downloads hold a program without the ending.
+    std::ofstream(folder / "mine") << "old";
+    CHECK(!fails(zip({{"chipwrite.exe", "MZ new"}})));
+    try {
+        installRelease(zip({{"chipwrite", "\x7F" "ELF new"}, {"chipwrite-render", "\x7F" "ELF too"}}), folder.string(), "mine");
+    } catch (const std::runtime_error&) {
+        CHECK(false);
+    }
+    CHECK(text("mine") == "\x7F" "ELF new" && text("chipwrite-render") == "\x7F" "ELF too");
+    CHECK(fails(zip({{"chipwrite", "not a program"}})));
     cleanUpUpdate(folder.string());
     CHECK(!fs::exists(folder / "mine.exe.chipwrite-old") && text("mine.exe") == "MZ new" && text("song.mid") == "kept");
     fs::remove_all(folder);
