@@ -24,6 +24,7 @@
 #include "skin.hpp"
 #include "text.hpp"
 #include "update.hpp"
+#include "vrc7.hpp"
 #include "xmwrite.hpp"
 
 using namespace cw;
@@ -1326,7 +1327,38 @@ static void cartridgeChips() {
     const int step = int(440 * 15.0 * 65536 * 32 / 1789773);
     namco.push_back({0xF800, 0x80 | 0x78});
     for (int v : {step & 255, 0, step >> 8 & 255, 0, (256 - 32) | step >> 16, 0, 0, 0x0F}) namco.push_back({0x4800, v});
+    // A plain sine as the song's own instrument: 290 in octave 4 is A.
+    std::vector<std::pair<int, int>> konami;
+    for (auto [reg, v] : {std::pair{0, 0x21}, {1, 0x21}, {2, 0x3F}, {3, 0}, {4, 0xF0}, {5, 0xF0}, {6, 0x0F}, {7, 0x0F},
+                          {0x30, 0}, {0x10, 290 & 255}, {0x20, 0x19}}) {
+        konami.push_back({0x9010, reg});
+        konami.push_back({0x9030, v});
+    }
+    {   // Every built-in instrument sounds, stays in range, and ends when let go.
+        for (int instrument = 1; instrument < 16; ++instrument) {
+            Vrc7 chip;
+            auto set = [&](int reg, int v) { chip.select(uint8_t(reg)); chip.write(uint8_t(v)); };
+            auto peak = [&](int samples) {
+                float most = 0, value[6];
+                for (int i = 0; i < samples; ++i) {
+                    chip.render(value, Vrc7::kRate / 48000);
+                    for (float v : value) most = std::max(most, std::abs(v));
+                }
+                return most;
+            };
+            CHECK(peak(1000) == 0);
+            set(0x35, instrument << 4);
+            set(0x15, 290 & 255);
+            set(0x25, 0x19);
+            const float loud = peak(24000);
+            CHECK(loud > 0.2f && loud <= 1.0f);
+            set(0x25, 0x09);
+            peak(48000 * 6);
+            CHECK(peak(1000) < 0.01f);
+        }
+    }
     const std::vector<Case> cases = {
+        {2, konami, 440},                                                                             // VRC7
         {1, {{0x9000, 0x7F}, {0x9001, 253}, {0x9002, 0x80}}, 440},                                   // VRC6
         {4, disk, 440.1},                                                                             // Disk System
         {8, {{0x5015, 1}, {0x5000, 0xBF}, {0x5002, 253}, {0x5003, 8}}, 440},                         // MMC5

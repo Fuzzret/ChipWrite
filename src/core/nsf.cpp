@@ -1,12 +1,13 @@
 // NSF: NES music as the program that played it. This runs that program on a
 // 6502 and imitates the console's sound channels, and the extra chips that some
-// cartridges carried (all but the VRC7).
+// cartridges carried.
 #include <cmath>
 #include <cstring>
 
 #include "chiptune.hpp"
 #include "nesapu.hpp"
 #include "nesextra.hpp"
+#include "vrc7.hpp"
 
 namespace cw {
 namespace {
@@ -26,6 +27,8 @@ struct Rom {
 std::vector<std::string> channelNames(int extra) {
     std::vector<std::string> names = {"Pulse 1", "Pulse 2", "Triangle", "Noise", "Samples"};
     if (extra & kVrc6) names.insert(names.end(), {"VRC6 pulse 1", "VRC6 pulse 2", "VRC6 saw"});
+    if (extra & kVrc7)
+        for (int i = 1; i <= 6; ++i) names.push_back("VRC7 FM " + std::to_string(i));
     if (extra & kFds) names.push_back("Disk System");
     if (extra & kMmc5) names.insert(names.end(), {"MMC5 pulse 1", "MMC5 pulse 2", "MMC5 samples"});
     if (extra & kN163)
@@ -69,6 +72,7 @@ protected:
         value += 5;
         const double cycles = rom_->clock / rate_;
         if (rom_->extra & kVrc6) { vrc6_.render(value, cycles); value += 3; }
+        if (rom_->extra & kVrc7) { vrc7_.render(value, Vrc7::kRate / rate_); value += 6; }
         if (rom_->extra & kFds) { fds_.render(value, cycles); value += 1; }
         if (rom_->extra & kMmc5) { mmc5_.render(value, cycles, rate_); value += 3; }
         if (rom_->extra & kN163) { n163_.render(value, cycles); value += 8; }
@@ -112,6 +116,8 @@ private:
         else if (at >= 0x6000 && at < 0xE000 && !disk_.empty()) disk_[at - 0x6000] = v;
         else if (at >= 0x8000) {
             if ((extra & kVrc6) && at >= 0x9000 && at < 0xC000) vrc6_.write(at, v);
+            if ((extra & kVrc7) && at == 0x9010) vrc7_.select(v);
+            if ((extra & kVrc7) && at == 0x9030) vrc7_.write(v);
             if ((extra & kN163) && at >= 0xF800) n163_.address = v;
             if ((extra & kS5b) && at >= 0xC000 && at < 0xE000) square_ = v & 15;
             if ((extra & kS5b) && at >= 0xE000) s5b_.write(square_, v);
@@ -300,6 +306,7 @@ private:
 
     NesApu apu_;
     Vrc6 vrc6_;
+    Vrc7 vrc7_;
     FdsSound fds_;
     Mmc5Sound mmc5_;
     N163Sound n163_;
@@ -338,7 +345,7 @@ std::shared_ptr<const Module> parseNsf(const std::vector<uint8_t>& data) {
         for (int i = 0; i < 8; ++i) rom->banks[i] = uint8_t(i + (base == 0x6000 ? 2 : 0));
 
     auto m = std::make_shared<Module>();
-    m->format = rom->extra & kVrc7 ? "NSF (VRC7 channels not played)" : "NSF";
+    m->format = "NSF";
     m->title = headerText(data, 0x0E, 32);
     m->author = headerText(data, 0x2E, 32);
     m->tracks = rom->songs;

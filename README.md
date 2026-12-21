@@ -130,7 +130,7 @@ Program Change selects the waveform. It is silent until defined.
 - RCP files (GXSCC used a separate third-party converter)
 - Opening Windows shortcuts to MIDI files
 - Noise in SCC mode 1 (GXSCC did not have it either)
-- The VRC7 Famicom chip, AdLib instruments in S3M files, and VGM files for chips other than the
+- AdLib instruments in S3M files, and VGM files for chips other than the
   YM2612, SN76489, AY-3-8910, Game Boy and NES, or with two of the same chip
 - Bank select variations (GXSCC ignored them too)
 
