@@ -63,7 +63,7 @@ if(CHIPWRITE_CODECS)  # OGG and FLAC
     GIT_REPOSITORY https://github.com/xiph/flac.git
     GIT_TAG 1.5.0 GIT_SHALLOW TRUE)
   FetchContent_MakeAvailable(Ogg Vorbis FLAC)
-  target_link_libraries(chipcore PRIVATE vorbisenc vorbis ogg FLAC)
+  target_link_libraries(chipcore PRIVATE vorbisfile vorbisenc vorbis ogg FLAC)
   target_compile_definitions(chipcore PRIVATE CW_XIPH)
 endif()
 

@@ -278,8 +278,8 @@ bool Synth::startFontVoices(int ch, int key, int velocity) {
         if (key < r.keyLow || key > r.keyHigh || velocity < r.velLow || velocity > r.velHigh) continue;
         if (r.exclusive)
             for (auto& v : voices_)
-                if (v.region && v.channel == ch && v.region->exclusive == r.exclusive && v.serial < first)
-                    v.stage = Voice::Stage::Off;
+                if (v.stage != Voice::Stage::Off && v.region && v.channel == ch && v.region->exclusive == r.exclusive && v.serial < first)
+                    cut(v);
         Voice v;
         v.stage = Voice::Stage::Attack;
         v.channel = ch;
@@ -293,7 +293,7 @@ bool Synth::startFontVoices(int ch, int key, int velocity) {
         Voice* slot = allocate(false);
         *slot = v;
         if (chasing_) chaseStart_[slot - voices_.data()] = chaseEvent_;
-        if (++layers == 8) break;
+        if (++layers == 16) break;
     }
     return layers > 0;
 }
@@ -306,35 +306,97 @@ void Synth::renderFontVoice(Voice& v, float* stereo, int frames, float& peak) {
     const float target = audible(v.channel) ? channelGain(v.channel) : 0.0f;
     if (v.gain < 0) v.gain = target;
 
-    const double pan = std::clamp((std::clamp(c.pan, 1, 127) - 1) / 126.0 + r.pan / 2.0, 0.0, 1.0);
+    // The settings as the modulators have them now.
+    std::array<float, kGenerators> g;
+    for (size_t i = 0; i < g.size(); ++i) g[i] = r.gen[i];
+    const int key = r.fixedKey >= 0 ? r.fixedKey : v.key;
+    const float velocity = r.fixedVelocity >= 0 ? r.fixedVelocity / 127.0f : v.velocity;
+    auto source = [&](uint16_t kind) {
+        const int number = kind & 127;
+        if (kind & 128) return modulatorCurve(kind, c.cc[size_t(number)] / 127.0f);
+        switch (number) {
+            case 2: return modulatorCurve(kind, velocity);
+            case 3: return modulatorCurve(kind, key / 127.0f);
+            case 13: return modulatorCurve(kind, c.pressure / 127.0f);
+            case 14: return modulatorCurve(kind, (c.bend + 8192) / 16384.0f);
+            case 16: return modulatorCurve(kind, c.bendRange / 127.0f);
+            case 0: return 1.0f;
+            default: return 0.0f;
+        }
+    };
+    for (const Modulator& m : r.modulators) {
+        const float value = source(m.source) * source(m.amountSource) * m.amount;
+        g[m.target] += m.transform == 2 ? std::abs(value) : value;
+    }
+    auto seconds = [](float timecents) { return std::exp2(std::clamp(timecents, -12000.0f, 8000.0f) / 1200); };
+    const float byKey = float(60 - key);
+    const float delay = seconds(g[33]), attack = seconds(g[34]), hold = seconds(g[35] + byKey * g[39]);
+
+    // The modulation envelope goes by the age of the note until it is let go.
+    if (v.stage == Voice::Stage::Release) {
+        v.modLevel = std::max(0.0f, v.modLevel - float(frames * dt) / seconds(g[30]));
+    } else {
+        double t = v.age - seconds(g[25]);
+        const float modAttack = seconds(g[26]), modHold = seconds(g[27] + byKey * g[31]);
+        const float floor = 1 - std::clamp(g[29], 0.0f, 1000.0f) / 1000;
+        if (t <= 0) v.modLevel = 0;
+        else if (t < modAttack) v.modLevel = modulatorCurve(2 << 10, float(t / modAttack));  // convex
+        else if ((t -= modAttack + modHold) <= 0) v.modLevel = 1;
+        else v.modLevel = std::max(floor, 1 - float(t / seconds(g[28] + byKey * g[32])));
+    }
+    auto swing = [&](float from, float cents) {  // a triangle, from the middle upwards
+        const double t = v.age - seconds(from);
+        if (t <= 0) return 0.0;
+        const double phase = t * 8.176 * std::exp2(std::clamp(cents, -16000.0f, 4500.0f) / 1200) + 0.25;
+        return 1 - 4 * std::abs(phase - std::floor(phase) - 0.5);
+    };
+    const double modLfo = swing(g[21], g[22]), vibLfo = swing(g[23], g[24]);
+
+    const double pan = std::clamp((std::clamp(c.pan, 1, 127) - 1) / 126.0 + g[17] / 1000.0, 0.0, 1.0);
     const float left = settings_.mono ? 0.7071f : float(std::cos(pan * kTau / 4));
     const float right = settings_.mono ? 0.7071f : float(std::sin(pan * kTau / 4));
-    const int wheel = std::max(c.mod, c.pressure);
     const double bend = v.drum ? 0 : settings_.transpose + c.bend / 8192.0 * c.bendRange + c.coarseTune - 64 +
                                      (c.fineTune - 8192) / 8192.0;
-    const double vib = wheel / 127.0 * 0.5 * std::sin(lfo_ * kTau);
-    const double semitones = (v.key - r.rootKey) * r.keyScale + r.tune + bend + vib;
-    const double step = r.sampleRate * std::pow(2.0, semitones / 12) * dt;
+    const double cents = g[7] * v.modLevel + g[5] * modLfo +
+                         (g[6] + 50 * (r.byWheel * c.mod + r.byPressure * c.pressure) / 127) * vibLfo;
+    const double semitones = (key - r.rootKey) * r.keyScale + g[51] + g[52] / 100 + bend + cents / 100;
+    const double step = r.sampleRate * std::pow(2.0, std::min(semitones, 96.0) / 12) * dt;
 
     // Envelope times are for a 100 dB fall.
-    const float decayFactor = float(std::pow(1e-5, dt / std::max(r.decay, 0.001f)));
-    const float releaseFactor = float(std::pow(1e-5, dt / std::max(r.release, 0.008f)));
-    const float a = r.cutoff > 0 && r.cutoff < rate_ * 0.45f
-                        ? float(1 - std::exp(-kTau * r.cutoff * dt)) : 1.0f;
+    const float sustain = std::pow(10.0f, -std::clamp(g[37], 0.0f, 1000.0f) / 200);
+    const float decayFactor = float(std::pow(1e-5, dt / std::max(seconds(g[36] + byKey * g[40]), 0.001f)));
+    const float releaseFactor = float(std::pow(1e-5, dt / (v.fading ? 0.01f : std::max(seconds(g[38]), 0.008f))));
+    // Hardware SoundFont players apply 40% of the attenuation a sound has written in it.
+    const float quieter = 0.4f * std::clamp(float(r.gen[48]), 0.0f, 1440.0f) + std::max(g[48] - r.gen[48], -200.0f);
+    const float loud = std::pow(velocity, 2 * r.byVelocity) * std::pow(10.0f, -quieter / 200);
+    const float tremolo = float(std::pow(10.0, g[13] * modLfo / 200));
+    if (v.age <= 0) v.tremolo = tremolo;
+    const float tremoloStep = (tremolo - v.tremolo) / float(frames);
+
+    // A resonant low-pass filter, out of the way while it is fully open.
+    const float opening = g[8] + g[11] * v.modLevel + g[10] * float(modLfo);
+    const bool filtered = v.filter > 0 || opening < 13500 || g[9] > 0;
+    const double hz = 8.176 * std::exp2(std::clamp(opening, 1500.0f, 13500.0f) / 1200);
+    const float wanted = filtered ? float(std::tan(kTau / 2 * std::min(hz, rate_ * 0.45) / rate_)) : 0;
+    const float peakDb = std::clamp(g[9], 0.0f, 960.0f) / 10;
+    const float damping = std::pow(10.0f, -(peakDb - 3.01f) / 20), level = std::pow(10.0f, -peakDb / 40);
+    if (v.filter <= 0) v.filter = wanted;
+    const float filterStep = (wanted - v.filter) / float(frames);
     const float* data = font_->samples.data();
-    const float toReverb = c.reverb / 127.0f * settings_.reverb, toChorus = c.chorus / 127.0f * settings_.chorus;
+    const float toReverb = std::clamp(c.reverb / 127.0f * r.toReverb + g[16] / 1000, 0.0f, 1.0f) * settings_.reverb;
+    const float toChorus = std::clamp(c.chorus / 127.0f * r.toChorus + g[15] / 1000, 0.0f, 1.0f) * settings_.chorus;
 
     for (int n = 0; n < frames; ++n) {
         switch (v.stage) {
             case Voice::Stage::Attack:
-                if (v.age >= r.delay) v.level += float(dt / std::max(r.attack, 0.001f));
+                if (v.age >= delay) v.level += float(dt / std::max(attack, 0.001f));
                 if (v.level >= 1) { v.level = 1; v.stage = Voice::Stage::Decay; }
                 break;
             case Voice::Stage::Decay:
-                if (v.age >= r.delay + r.attack + r.hold) v.level *= decayFactor;
-                if (v.level <= r.sustain) {
-                    v.level = r.sustain;
-                    v.stage = r.sustain > 1e-4f ? Voice::Stage::Sustain : Voice::Stage::Off;
+                if (v.age >= delay + attack + hold) v.level *= decayFactor;
+                if (v.level <= sustain) {
+                    v.level = sustain;
+                    v.stage = sustain > 1e-4f ? Voice::Stage::Sustain : Voice::Stage::Off;
                 }
                 break;
             case Voice::Stage::Release:
@@ -349,23 +411,36 @@ void Synth::renderFontVoice(Voice& v, float* stereo, int frames, float& peak) {
         if (v.stage == Voice::Stage::Off) break;
         const size_t i = size_t(v.samplePos);
         if (i + 1 >= r.end) { v.stage = Voice::Stage::Off; break; }
-        const size_t next = loops && i + 1 >= r.loopEnd ? r.loopStart : i + 1;
         const float t = float(v.samplePos - double(i));
-        const float raw = data[i] * (1 - t) + data[next] * t;
-        v.low += (raw - v.low) * a;
+        auto at = [&](size_t k) {
+            return loops && k >= r.loopEnd ? data[k - (r.loopEnd - r.loopStart)] : k < r.end ? data[k] : 0.0f;
+        };
+        const float before = i > r.start ? data[i - 1] : data[i], here = data[i], next = at(i + 1), after = at(i + 2);
+        float raw = here + 0.5f * t * (next - before + t * (2 * before - 5 * here + 4 * next - after +
+                                                             t * (3 * (here - next) + after - before)));
+        if (filtered) {
+            const float f = v.filter;
+            const float high = (raw - (damping + f) * v.band - v.low) / (1 + damping * f + f * f);
+            const float bandOut = f * high + v.band, lowOut = f * bandOut + v.low;
+            v.band = f * high + bandOut;
+            v.low = f * bandOut + lowOut;
+            v.filter += filterStep;
+            raw = lowOut * level;
+        }
+        v.tremolo += tremoloStep;
         v.samplePos += step;
         v.age += dt;
         v.gain += (target - v.gain) * smooth;
-        const float amp = v.level * v.velocity * v.velocity * v.gain * r.gain;
-        const float out = v.low * amp * settings_.masterGain * 2.0f;
+        const float amp = v.level * loud * v.tremolo * v.gain;
+        const float out = raw * amp * settings_.masterGain * 2.0f;
         stereo[2 * n] += out * left;
         stereo[2 * n + 1] += out * right;
         reverbSend_[2 * n] += out * left * toReverb;
         reverbSend_[2 * n + 1] += out * right * toReverb;
         chorusSend_[2 * n] += out * left * toChorus;
         chorusSend_[2 * n + 1] += out * right * toChorus;
-        if (capture_) block_[size_t(v.channel) * frames + n] += v.low * amp * 2.0f;
-        peak = std::max(peak, std::abs(v.low * amp * 2.0f));
+        if (capture_) block_[size_t(v.channel) * frames + n] += raw * amp * 2.0f;
+        peak = std::max(peak, std::abs(raw * amp * 2.0f));
     }
 }
 
@@ -416,7 +491,9 @@ void Synth::noteOn(int ch, int key, int velocity) {
 // Ends a drum at once, but without the click of stopping dead.
 void Synth::cut(Voice& v) {
     if (v.region) {
-        v.stage = Voice::Stage::Off;
+        v.held = v.pedalled = false;
+        v.fading = true;
+        v.stage = Voice::Stage::Release;
         return;
     }
     v.held = v.pedalled = false;
@@ -452,6 +529,7 @@ void Synth::releasePedalled(int ch) {
 
 void Synth::control(int ch, int controller, int value) {
     Channel& c = channels_[ch];
+    c.cc[size_t(controller & 127)] = uint8_t(value);
     switch (controller) {
         case 0:
             c.bankMsb = value;
@@ -488,6 +566,8 @@ void Synth::control(int ch, int controller, int value) {
             c.pressure = 0;
             c.bend = 0;
             c.expression = 127;
+            for (size_t i : {1, 2, 4, 64, 65, 66, 67}) c.cc[i] = 0;
+            c.cc[11] = 127;
             c.sustain = false;
             c.rpnMsb = c.rpnLsb = 127;
             releasePedalled(ch);

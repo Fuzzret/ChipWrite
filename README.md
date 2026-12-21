@@ -70,7 +70,7 @@ makes the same zips locally.
 - Instrument and drum sets, including Famicom/NES, Commodore Amiga, Super Nintendo / GBA,
   Sega Genesis / Mega Drive, Game Boy and Commander X16 styles, a
   triangle-wave set, and your own
-  SoundFont (.sf2) files; detune, envelopes, mono, low-pass, sample rate,
+  SoundFont (.sf2, .sf3) files, with modulators, filters and effect sends; detune, envelopes, mono, low-pass, sample rate,
   audio buffer and redraw rate; saved as you go
 - Playlist with folders, shuffle, repeat, drag to reorder, M3U loading and saving; recent files; convert the whole list
 - Reverb and chorus following CC91 and CC93; a different engine per channel;
@@ -98,10 +98,11 @@ makes the same zips locally.
   as `.cwpack` files
 - Stem export, one file per channel
 - Equalizer, loudness levelling, transpose, tempo slider and saved sound presets
+- Compare two sounds, A and B, while a song plays
 - Mini player, media keys, "Open with" for MIDI files and a single window
 - Updates: tells of a new release at startup and installs it on request, both for the
   installed program and an unzipped one (Windows; the check can be turned off in Help)
-- Keyboard: Space, arrows, N/P, S, L, Ctrl+O, Ctrl+E, Ctrl+S, Ctrl+Z, Ctrl+Y, F1
+- Keyboard: Space, arrows, N/P, S, L, Ctrl+O, Ctrl+E, Ctrl+S, Ctrl+Z, Ctrl+Y, B, F1
 - FM mode: two operators, 16 parts, 36 melodic and 5 rhythm voices
 - Analog (subtractive), phase distortion, plucked string and additive organ engines
 - SCC mode 1 with custom waveforms by SysEx
@@ -125,7 +126,6 @@ Program Change selects the waveform. It is silent until defined.
 
 ## Not included
 
-- SoundFont modulators, effect sends and modulation envelopes; `.sf3` files
 - RCP files (GXSCC used a separate third-party converter)
 - Opening Windows shortcuts to MIDI files
 - Noise in SCC mode 1 (GXSCC did not have it either)

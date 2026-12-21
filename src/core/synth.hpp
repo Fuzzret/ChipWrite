@@ -56,6 +56,11 @@ struct Channel {
     bool sustain = false;
     bool drums = false;
     int reverb = 40, chorus = 0;  // CC91, CC93
+    std::array<uint8_t, 128> cc = [] {  // every controller as last sent, for SoundFonts
+        std::array<uint8_t, 128> v{};
+        v[7] = 100, v[8] = v[10] = 64, v[11] = 127, v[91] = 40;
+        return v;
+    }();
 };
 
 struct Voice {
@@ -85,6 +90,8 @@ struct Voice {
     uint64_t serial = 0;
     const Region* region = nullptr;  // set for SoundFont voices
     double samplePos = 0;
+    float modLevel = 0, tremolo = 1, filter = 0;  // SoundFont: modulation envelope, and as the last block ended
+    bool fading = false;                          // SoundFont: ends in a few milliseconds
     const Sample* recording = nullptr;  // set for the SNES and Amiga styled sets
     int source = -1;                    // which of them it is
     float offset = 0;                   // the constant part of an FM voice, taken out

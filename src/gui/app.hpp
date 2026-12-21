@@ -147,6 +147,8 @@ struct App {
     const cw::Skin* skin() const;  // the chosen one, or null
     bool hasStash = false;  // the sound from before a per-song preset
     cw::SoundPreset stash;
+    bool onB = false, hasOther = false;  // comparing two sounds: which one plays
+    cw::SoundPreset other;               // and the one that does not
     SDL_Window* window = nullptr;
 
     // Actions that take the lock themselves, run after drawing.
@@ -207,6 +209,7 @@ void replaceSong(App& app, cw::Song song);  // an edit to more than notes; lock 
 void startNewSong(App& app);
 cw::SoundPreset currentSound(App& app);                       // lock held
 void applySound(App& app, const cw::SoundPreset& sound);      // lock held
+void switchSound(App& app);  // between sounds A and B; lock held
 std::string presetFolder(const App& app);
 void setLiveProgram(App& app, int program);
 void checkForUpdates(App& app, bool announce);  // announce: also say when there is nothing new

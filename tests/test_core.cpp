@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "config.hpp"
+#include "encode.hpp"
 #include "files.hpp"
 #include "inflate.hpp"
 #include "library.hpp"
@@ -237,7 +238,10 @@ static void chipSet() {
 }
 
 // A one-sample SoundFont: a looped 100-step sine at 44100 Hz, so 441 Hz at its root.
-static std::vector<uint8_t> tinyFont() {
+// `settings` are pairs of generator and value, `modulators` groups of five words, and
+// `packed` takes the place of the sample, as in an .sf3 file.
+static std::vector<uint8_t> tinyFont(const std::vector<int>& settings = {}, const std::vector<int>& modulators = {},
+                                     const std::vector<uint8_t>& packed = {}) {
     using Bytes = std::vector<uint8_t>;
     auto u16 = [](Bytes& b, int v) { b.push_back(uint8_t(v)); b.push_back(uint8_t(v >> 8)); };
     auto u32 = [&](Bytes& b, uint32_t v) { u16(b, int(v & 0xFFFF)); u16(b, int(v >> 16)); };
@@ -252,22 +256,27 @@ static std::vector<uint8_t> tinyFont() {
         to.insert(to.end(), body.begin(), body.end());
     };
     auto words = [&](Bytes& b, std::initializer_list<int> v) { for (int x : v) u16(b, x); };
-    Bytes smpl, phdr, pbag, pgen, inst, ibag, igen, shdr;
+    Bytes imod, smpl, phdr, pbag, pgen, inst, ibag, igen, shdr;
     for (int i = 0; i < 1046; ++i) u16(smpl, i < 1000 ? int(20000 * std::sin(6.283185307 * i / 100)) : 0);
     name(phdr, "Sine"); words(phdr, {0, 0, 0}); u32(phdr, 0); u32(phdr, 0); u32(phdr, 0);
     name(phdr, "EOP");  words(phdr, {0, 0, 1}); u32(phdr, 0); u32(phdr, 0); u32(phdr, 0);
     words(pbag, {0, 0, 1, 0});
     words(pgen, {41, 0, 0, 0});
     name(inst, "Sine"); u16(inst, 0); name(inst, "EOI"); u16(inst, 1);
-    words(ibag, {0, 0, 2, 0});
+    words(ibag, {0, 0, int(settings.size() / 2 + 2), int(modulators.size() / 5)});
+    for (int v : settings) u16(igen, v);
     words(igen, {54, 1, 53, 0, 0, 0});
-    name(shdr, "s"); u32(shdr, 0); u32(shdr, 1000); u32(shdr, 100); u32(shdr, 900); u32(shdr, 44100);
-    shdr.push_back(69); shdr.push_back(0); words(shdr, {0, 1});
+    for (int v : modulators) u16(imod, v);
+    words(imod, {0, 0, 0, 0, 0});
+    if (!packed.empty()) smpl = packed;
+    if (smpl.size() % 2) smpl.push_back(0);  // chunks have an even length
+    name(shdr, "s"); u32(shdr, 0); u32(shdr, packed.empty() ? 1000 : uint32_t(packed.size())); u32(shdr, 100); u32(shdr, 900); u32(shdr, 44100);
+    shdr.push_back(69); shdr.push_back(0); words(shdr, {0, packed.empty() ? 1 : 0x11});
     name(shdr, "EOS"); for (int i = 0; i < 26; ++i) shdr.push_back(0);
     Bytes sdta = {'s','d','t','a'}, pdta = {'p','d','t','a'}, file = {'s','f','b','k'}, riff;
     chunk(sdta, "smpl", smpl);
     chunk(pdta, "phdr", phdr); chunk(pdta, "pbag", pbag); chunk(pdta, "pgen", pgen); chunk(pdta, "inst", inst);
-    chunk(pdta, "ibag", ibag); chunk(pdta, "igen", igen); chunk(pdta, "shdr", shdr);
+    chunk(pdta, "ibag", ibag); chunk(pdta, "imod", imod); chunk(pdta, "igen", igen); chunk(pdta, "shdr", shdr);
     chunk(file, "LIST", sdta); chunk(file, "LIST", pdta);
     chunk(riff, "RIFF", file);
     return riff;
@@ -303,6 +312,57 @@ static void soundFonts() {
     level(s);
     CHECK(s.activeVoices() == 0);
 
+    // One second of the note after half a second: its pitch and level.
+    struct Heard { int hz; double loud; };
+    auto play = [&](const std::vector<uint8_t>& file, int velocity = 100, std::vector<std::array<int, 2>> controls = {}) {
+        Synth one(44100);
+        one.setSettings(cfg);
+        one.setSoundFont(parseSoundFont(file));
+        for (const auto& c : controls) one.message(0, 0xB0, uint8_t(c[0]), uint8_t(c[1]));
+        one.message(0, 0x90, 69, uint8_t(velocity));
+        std::vector<float> out(44100 * 2);
+        one.render(out.data(), 22050);
+        one.render(out.data(), 44100);
+        Heard h{0, 0};
+        for (int i = 1; i < 44100; ++i) {
+            h.hz += out[2 * i - 2] < 0 && out[2 * i] >= 0;
+            h.loud += double(out[2 * i]) * out[2 * i] / 44100;
+        }
+        h.loud = std::sqrt(h.loud);
+        return h;
+    };
+    const Heard usual = play(data);
+    CHECK(play(tinyFont({8, 5000})).loud < usual.loud * 0.3);                    // the filter
+    CHECK(near(play(tinyFont({8, 11000})).loud, usual.loud, 0.1));
+    CHECK(play(tinyFont({8, 6900, 9, 200})).loud > usual.loud * 2);              // and its resonance, near 440 Hz
+    CHECK(std::abs(play(tinyFont({7, 1200})).hz - 882) <= 3);                    // modulation envelope to pitch
+    CHECK(std::abs(play(tinyFont({7, 1200, 29, 1000, 28, -6000})).hz - 441) <= 3);  // which has fallen again
+    CHECK(near(play(tinyFont({48, 100})).loud, usual.loud * 0.631, 0.03));       // 40% of 10 dB
+    CHECK(near(play(tinyFont({46, 57})).hz, 220.5, 0.02));                       // always the same key
+    // A controller opens the filter; how hard a key is played no longer matters.
+    const auto brightness = tinyFont({8, 5000}, {0x00CA, 8, 8000, 0, 0});
+    CHECK(play(brightness).loud < usual.loud * 0.3 && near(play(brightness, 100, {{74, 127}}).loud, usual.loud, 0.1));
+    CHECK(near(play(tinyFont({}, {0x0502, 48, 0, 0, 0}), 20).loud, play(tinyFont({}, {0x0502, 48, 0, 0, 0}), 120).loud, 0.01));
+    CHECK(near(play(data, 50).loud, usual.loud * 0.25, 0.02));
+    CHECK(near(modulatorCurve(0x0500, 0.5f), 0.1254, 0.01) && modulatorCurve(0x0A00, 0) == -1 && modulatorCurve(0x0C00, 0.6f) == 1);
+    if (formatForPath("x.ogg")) {  // .sf3: the same sound as an Ogg Vorbis file inside the SoundFont.
+        const auto path = std::filesystem::temp_directory_path() / "chipwrite-sf3.ogg";
+        {
+            auto out = openWriter(*formatForPath("x.ogg"), path.string(), 44100);
+            std::vector<float> sine(2 * 4410);
+            for (size_t i = 0; i < sine.size(); ++i) sine[i] = float(0.61 * std::sin(6.283185307 * double(i / 2) / 100));
+            out->write(sine.data(), 4410);
+            out->finish();
+        }
+        const auto sf3 = tinyFont({}, {}, readFile(path.string()));
+        std::filesystem::remove(path);
+        const Heard heard = play(sf3);
+        CHECK(std::abs(heard.hz - 441) <= 2 && near(heard.loud, usual.loud, 0.05));
+        auto broken = sf3;
+        for (size_t i = 200; i < broken.size() - 400; i += 37) broken[i] ^= 0x55;
+        try { play(broken); } catch (const std::exception&) {}
+    }
+
     // Damaged files are refused; no cut-off point may crash the reader.
     int accepted = 0;
     for (size_t n = 0; n < data.size(); n += 7) {
@@ -310,6 +370,18 @@ static void soundFonts() {
         catch (const std::exception&) {}
     }
     CHECK(accepted < 10);
+    auto mixed = tinyFont({8, 5000, 9, 100, 7, 300, 13, 50}, {0x00CA, 8, 8000, 0x0502, 2, 0x0081, 22, 900, 0, 0});
+    uint32_t dice = 12345;
+    for (int round = 0; round < 150; ++round) {  // nor may odd values make it put out nonsense
+        auto odd = mixed;
+        for (int i = 0; i < 4; ++i) {
+            dice = dice * 1664525 + 1013904223;
+            odd[odd.size() - 1 - (dice >> 8) % 700] = uint8_t(dice >> 24);
+        }
+        try {
+            CHECK(std::isfinite(play(odd).loud));
+        } catch (const std::exception&) {}
+    }
 }
 
 // The added engines: every program sounds at a sensible level, plays in tune and ends.
@@ -458,6 +530,22 @@ static void playlistAndVisuals() {
 }
 
 static void soundOptions() {
+    {   // Comparing two sounds changes the instruments and leaves the rest alone.
+        SoundPreset a, b;
+        a.channelEngine.fill(-1);
+        b.channelEngine.fill(2);
+        a.synth.tempo = 1.5;
+        a.synth.transpose = 3;
+        a.synth.eq[0] = 4;
+        b.synth.instruments = InstrumentSet::Genesis;
+        b.synth.drums = DrumSet::Genesis;
+        b.synth.engine = Engine::Fm;
+        b.synth.custom[0] = 5;
+        const SoundPreset c = withTone(a, b);
+        CHECK(c.synth.instruments == InstrumentSet::Genesis && c.synth.drums == DrumSet::Genesis);
+        CHECK(c.synth.engine == Engine::Fm && c.synth.custom[0] == 5 && c.channelEngine[3] == 2);
+        CHECK(c.synth.tempo == 1.5 && c.synth.transpose == 3 && c.synth.eq[0] == 4);
+    }
     auto after = [](Synth& s) {  // level a little while after the key is up
         s.message(0, 0x90, 69, 100);
         level(s);
@@ -1748,7 +1836,12 @@ int main(int argc, char** argv) {
         bool wanted = argc < 2;
         for (int i = 1; i < argc; ++i) wanted = wanted || !std::strcmp(argv[i], group.name);
         if (!wanted) continue;
-        group.run();
+        try {
+            group.run();
+        } catch (const std::exception& e) {
+            std::printf("%s stopped: %s\n", group.name, e.what());
+            ++failures;
+        }
         ++ran;
     }
     if (ran < (argc < 2 ? 1 : argc - 1)) {

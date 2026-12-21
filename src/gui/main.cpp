@@ -483,7 +483,7 @@ static void advance(App& app, int direction, bool finished) {
 void openFiles(App& app, const std::vector<std::string>& paths) {
     int first = -1;
     for (const auto& path : paths) {
-        if (endsWith(path, ".sf2")) {
+        if (endsWith(path, ".sf2") || endsWith(path, ".sf3")) {
             openSoundFont(app, path, true);
             continue;
         }
@@ -527,7 +527,7 @@ void showDialog(App& app, Pick pick) {
         {"Songs", songs.c_str()}, {"Playlists", "m3u;m3u8"}, {"All files", "*"}};
     static const SDL_DialogFileFilter lists[] = {{"Playlist", "m3u8"}};
     static const SDL_DialogFileFilter xm[] = {{"Tracker module", "xm"}};
-    static const SDL_DialogFileFilter font[] = {{"SoundFont", "sf2"}};
+    static const SDL_DialogFileFilter font[] = {{"SoundFont", "sf2;sf3"}};
     static const SDL_DialogFileFilter video[] = {{"MP4 video", "mp4"}};
     static const SDL_DialogFileFilter packs[] = {{"Instrument pack", "cwpack"}};
     static const SDL_DialogFileFilter pictures[] = {{"Picture", "png;bmp"}};
@@ -736,6 +736,14 @@ cw::SoundPreset currentSound(App& app) {
     sound.synth.tempo = app.player.speed;
     for (int i = 0; i < cw::kChannels; ++i) sound.channelEngine[i] = app.player.synth.channelEngine(i);
     return sound;
+}
+
+void switchSound(App& app) {
+    const cw::SoundPreset now = currentSound(app);
+    if (app.hasOther) applySound(app, cw::withTone(now, app.other));  // else B starts as a copy of A
+    app.other = now;
+    app.hasOther = true;
+    app.onB = !app.onB;
 }
 
 void applySound(App& app, const cw::SoundPreset& sound) {

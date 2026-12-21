@@ -15,6 +15,18 @@ std::string fileFor(const std::string& folder, const std::string& name) { return
 
 }  // namespace
 
+SoundPreset withTone(SoundPreset base, const SoundPreset& tone) {
+    base.synth.engine = tone.synth.engine;
+    base.synth.instruments = tone.synth.instruments;
+    base.synth.drums = tone.synth.drums;
+    base.synth.pack = tone.synth.pack;
+    base.synth.params = tone.synth.params;
+    base.synth.custom = tone.synth.custom;
+    base.pack = tone.pack;
+    base.channelEngine = tone.channelEngine;
+    return base;
+}
+
 std::string presetName(const std::string& typed) {
     std::string name;
     for (char c : typed)

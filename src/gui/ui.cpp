@@ -103,6 +103,7 @@ void shortcuts(App& app) {
     if (pressed(ImGuiKey_N) || pressed(ImGuiKey_PageDown)) app.deferred.push_back([&app] { skip(app, 1); });
     if (pressed(ImGuiKey_P) || pressed(ImGuiKey_PageUp)) app.deferred.push_back([&app] { skip(app, -1); });
     if (pressed(ImGuiKey_S)) p.stop();
+    if (pressed(ImGuiKey_B) && !p.tune()) switchSound(app);
     if (pressed(ImGuiKey_L)) p.loop = !p.loop;
     if (pressed(ImGuiKey_F1)) app.showHelp = !app.showHelp;
     if (pressed(ImGuiKey_Escape)) app.showHelp = app.showSettings = false;
@@ -545,6 +546,7 @@ void helpWindow(App& app) {
             "  L                loop\n"
             "  Ctrl+O           open\n"
             "  Ctrl+E           export\n"
+            "  B                switch between sounds A and B\n"
             "  F1, Esc          help, close dialogs\n\n"
             "Double-click a Mute box to solo that channel. The Engine column gives a channel its own engine.\n\n"
             "  Ctrl+M           mini player\n"
@@ -618,6 +620,12 @@ void soundBar(App& app) {
     }
     ImGui::EndDisabled();
     if (changed) app.player.synth.setSettings(s);
+    // After the settings above, which would otherwise be put back over the other sound.
+    flow(px(60));
+    ImGui::BeginDisabled(app.player.tune() != nullptr);
+    if (ImGui::Button(app.onB ? "A [B]###ab" : "[A] B###ab")) switchSound(app);
+    ImGui::SetItemTooltip("%s", tr("Compare two sounds while a song plays (key: B).\nChoose a sound for A, switch to B and choose another."));
+    ImGui::EndDisabled();
 }
 
 void soundSettings(App& app, cw::Settings& s, bool& changed) {
@@ -791,6 +799,7 @@ void audioSettings(App& app, cw::Settings& s, bool& changed) {
         app.player.loop = false;
         app.player.speed = 1;
         app.hasStash = false;  // what came before a song's own preset was reset too
+        app.onB = app.hasOther = false;
         setLanguage(fresh.language);
         for (int i = 0; i < cw::kChannels; ++i) app.player.synth.setChannelEngine(i, -1);
     }
