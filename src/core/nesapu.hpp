@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <functional>
 
+#include "smooth.hpp"
+
 namespace cw {
 
 inline constexpr uint8_t kNesLengths[32] = {10, 254, 20, 2,  40, 4,  80, 6,  160, 8,  60, 10, 14, 12, 26, 14,
@@ -25,6 +27,12 @@ struct NesEnvelope {
     }
     int level() const { return constant ? volume : decay; }
 };
+
+// How much of the last output sample a pulse was high, so its edges do not alias.
+inline float highPart(double phase, double step, double width) {
+    auto until = [width](double x) { const double turns = std::floor(x); return turns * width + std::min(x - turns, width); };
+    return step > 1e-9 ? float((until(phase) - until(phase - step)) / step) : phase < width ? 1.0f : 0.0f;
+}
 
 struct NesPulse {
     NesEnvelope envelope;
@@ -110,18 +118,21 @@ public:
         }
         for (int i = 0; i < 2; ++i) {
             NesPulse& p = pulse_[i];
-            p.phase += clock / (16.0 * (p.timer + 1)) / rate;
+            const double by = clock / (16.0 * (p.timer + 1)) / rate;
+            p.phase += by;
             p.phase -= std::floor(p.phase);
             static const double kDuty[4] = {0.125, 0.25, 0.5, 0.75};
             const bool silent = !p.length || p.timer < 8 || p.target(i == 0) > 0x7FF;
-            value[i] = silent || p.phase >= kDuty[p.duty] ? 0 : p.envelope.level() / 15.0f;
+            value[i] = silent ? 0 : highPart(p.phase, by, kDuty[p.duty]) * p.envelope.level() / 15.0f;
         }
+        double triangleStep = 0;
         if (triangleLength_ && linear_ && triangleTimer_ >= 2) {
-            trianglePhase_ += clock / (32.0 * (triangleTimer_ + 1)) / rate;
-            trianglePhase_ -= std::floor(trianglePhase_);
+            triangleStep = clock / (triangleTimer_ + 1) / rate;
+            trianglePhase_ += triangleStep;
+            trianglePhase_ -= std::floor(trianglePhase_ / 32) * 32;
         }
-        const int step = int(trianglePhase_ * 32) & 31;
-        value[2] = (step < 16 ? 15 - step : step - 16) / 15.0f;  // held when stopped
+        auto height = [](int step) { step &= 31; return (step < 16 ? 15 - step : step - 16) / 15.0f; };
+        value[2] = stairAverage(height, trianglePhase_ - triangleStep, trianglePhase_);  // held when stopped
 
         noiseClock_ += clock / kNesNoise[noisePeriod_] / rate;
         float sum = 0;
@@ -182,7 +193,7 @@ private:
     NesPulse pulse_[2];
     int triangleTimer_ = 0, triangleLength_ = 0, linear_ = 0, linearValue_ = 0;
     bool triangleControl_ = false, linearReload_ = false, triangleEnabled_ = false;
-    double trianglePhase_ = 0;
+    double trianglePhase_ = 0;  // in steps, of which there are 32
     NesEnvelope noiseEnvelope_;
     int noisePeriod_ = 0, noiseLength_ = 0;
     bool noiseShort_ = false, noiseEnabled_ = false;

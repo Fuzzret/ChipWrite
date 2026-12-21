@@ -34,7 +34,8 @@ public:
     }
 
 protected:
-    void play() override { run(rom_->play, 100'000); }
+    // At most four frames' worth, so a damaged file cannot stall the sound.
+    void play() override { run(rom_->play, int(std::min(100'000.0, 4 * 1048576 / std::max(rom_->plays, 1.0)))); }
 
     void chip(float* value, float* pan) override {
         apu_.render(value, pan, rate_);

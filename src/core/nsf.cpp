@@ -54,13 +54,15 @@ public:
         write(0x4015, 0x0F);
         if (rom_->extra & kFds) write(0x408A, 0xE8);
         a_ = uint8_t(song);
-        run(rom_->init, 20'000'000);
+        run(rom_->init, 5'000'000);  // some ten seconds of the console's time
     }
 
     std::string channelName(int c) const override { return names_[std::clamp(c, 0, int(names_.size()) - 1)]; }
 
 protected:
-    void play() override { run(rom_->play, 200'000); }
+    // At most four frames' worth, or a damaged file that asks for a thousand
+    // calls a second would take longer to run than to listen to.
+    void play() override { run(rom_->play, int(std::min(200'000.0, rom_->clock * 2 / std::max(rom_->plays, 1.0)))); }
 
     void chip(float* value, float*) override {
         apu_.render(value, rate_);

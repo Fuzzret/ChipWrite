@@ -11,6 +11,7 @@
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
+#include "consoles.hpp"
 #include "files.hpp"
 #include "shell.hpp"
 #include "xmwrite.hpp"
@@ -316,7 +317,7 @@ void updateGain(App& app) {
             app.measured = nullptr;
             return;
         }
-        const int sound = int(s.engine) * 100 + int(s.instruments);
+        const int sound = (int(s.engine) * 100 + int(s.instruments)) * 100 + int(s.drums);
         song = app.player.sharedSong();
         if (!song || app.measuring || (song == app.measured && sound == app.measuredSound)) return;
         app.measured = song;
@@ -653,17 +654,53 @@ void checkForUpdates(App& app, bool announce) {
     if (app.checking) return;
     if (app.updater.joinable()) app.updater.join();
     app.checking = true;
+    app.skipVersion = app.config.skipVersion;
     app.updater = std::thread([&app, announce] {
         try {
             const cw::Release latest = cw::latestRelease();
             if (cw::isNewer(latest.version, CHIPWRITE_VERSION)) {
-                std::lock_guard<std::mutex> g(app.statusLock);
-                app.update = latest;
+                if (announce || app.skipVersion != latest.version) {
+                    std::lock_guard<std::mutex> g(app.statusLock);
+                    app.update = latest;
+                    app.updating = App::Updating::Found;
+                }
             } else if (announce) {
                 app.say(std::string(tr("You have the latest version, ")) + CHIPWRITE_VERSION);
             }
         } catch (const std::exception& e) {
             if (announce) app.say(std::string(tr("Update check failed: ")) + e.what());
+        }
+        app.checking = false;
+    });
+}
+
+void installUpdate(App& app) {
+    if (app.checking) return;
+    if (app.updater.joinable()) app.updater.join();
+    app.checking = true;
+    app.stopUpdate = false;
+    app.updateProgress = 0;
+    app.updating = App::Updating::Working;
+    app.updater = std::thread([&app] {
+        try {
+            cw::Release release;
+            {
+                std::lock_guard<std::mutex> g(app.statusLock);
+                release = app.update;
+            }
+            const auto zip = cw::downloadRelease(release, [&app](double done) {
+                app.updateProgress = float(done);
+                return !app.stopUpdate;
+            });
+            const std::string program = shell::programPath();
+            const size_t name = program.find_last_of("/\\") + 1;
+            cw::installRelease(zip, program.substr(0, name), program.substr(name));
+            shell::recordVersion(release.version);
+            app.updating = App::Updating::Installed;
+        } catch (const std::exception& e) {
+            std::lock_guard<std::mutex> g(app.statusLock);
+            app.updateError = e.what();
+            app.updating = app.stopUpdate ? App::Updating::None : App::Updating::Failed;
         }
         app.checking = false;
     });
@@ -991,7 +1028,10 @@ int main(int argc, char** argv) {
         setMidiDevice(app, saved);
     }
     if (!startFiles.empty()) openFiles(app, startFiles);
+    const std::string program = shell::programPath(), programFolder = program.substr(0, program.find_last_of("/\\") + 1);
+    if (shot.empty() && !programFolder.empty()) cw::cleanUpUpdate(programFolder);
     if (app.config.checkUpdates && shot.empty()) checkForUpdates(app, false);
+    app.preparer = std::thread([] { cw::sample(0, 440); });  // takes a moment, which would be heard later
 
     std::vector<std::string> dropped;
     bool running = true, wasPlaying = false;
@@ -1114,6 +1154,8 @@ int main(int argc, char** argv) {
     app.cancel = true;
     app.stopMeasuring = true;
     app.stopScan = true;
+    app.stopUpdate = true;
+    if (app.preparer.joinable()) app.preparer.join();
     if (app.scanner.joinable()) app.scanner.join();
     if (app.measurer.joinable()) app.measurer.join();
     if (app.worker.joinable()) app.worker.join();
@@ -1132,5 +1174,6 @@ int main(int argc, char** argv) {
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(app.window);
     SDL_Quit();
+    if (app.restart) shell::restart(ownConfig ? std::vector<std::string>{"--config", configPath} : std::vector<std::string>{});
     return 0;
 }

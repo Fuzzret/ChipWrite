@@ -85,6 +85,10 @@ struct Voice {
     uint64_t serial = 0;
     const Region* region = nullptr;  // set for SoundFont voices
     double samplePos = 0;
+    const Sample* recording = nullptr;  // set for the SNES and Amiga styled sets
+    int source = -1;                    // which of them it is
+    float offset = 0;                   // the constant part of an FM voice, taken out
+    float shape = 0;                    // the stepped envelope, its corners rounded
     EngineState engine{};       // analog, phase, pluck and organ voices
     Engine kind = Engine::Wavetable;
 };
@@ -144,6 +148,7 @@ private:
     void noteOn(int channel, int key, int velocity);
     void noteOff(int channel, int key);
     void release(Voice& v);
+    void cut(Voice& v);
     void releasePedalled(int channel);
     void control(int channel, int controller, int value);
     float channelGain(int channel) const;
@@ -155,6 +160,7 @@ private:
     bool fontActive(int channel) const;
     Voice* allocate(bool full);
     bool startFontVoices(int channel, int key, int velocity);
+    void renderBlock(float* stereo, int frames);
     void renderFontVoice(Voice& v, float* stereo, int frames, float& peak);
 
     int rate_;

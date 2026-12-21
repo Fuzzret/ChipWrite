@@ -3,9 +3,27 @@
 #include <algorithm>
 #include <cmath>
 
+#include "smooth.hpp"
+
 namespace cw {
 namespace {
 constexpr double kTau = 6.283185307179586;
+constexpr int kBlock = 128;  // pitch, tone and filters move this often, in samples
+
+const SmoothWave& smoothWave(int id) {
+    static const std::vector<SmoothWave> waves = [] {
+        std::vector<SmoothWave> all;
+        for (int i = 0; i < kWaveCount; ++i) all.emplace_back(wave(i));
+        return all;
+    }();
+    return waves[size_t(std::clamp(id, 0, int(kWaveCount) - 1))];
+}
+
+// Full below 0.8, then bends towards 1: loud passages press instead of crackling.
+float soften(float v) {
+    const float a = std::abs(v);
+    return a <= 0.8f ? v : std::copysign(0.8f + 0.2f * std::tanh((a - 0.8f) / 0.2f), v);
+}
 }
 
 Synth::Synth(int sampleRate) : rate_(sampleRate), stringSize_(sampleRate / 25 + 2) {
@@ -130,6 +148,8 @@ void Synth::setSettings(const Settings& s) {
         for (auto& v : voices_)
             if (v.region) v.stage = Voice::Stage::Off;
     settings_ = s;
+    if (s.instruments == InstrumentSet::Snes || s.instruments == InstrumentSet::Gba || s.instruments == InstrumentSet::Amiga)
+        sample(0, 440);  // made now, not while a note is waiting
     if (engineChanged) silence();
     for (auto& v : voices_)
         if (v.stage != Voice::Stage::Off && v.userWave < 0 && !v.region)
@@ -356,9 +376,12 @@ void Synth::noteOn(int ch, int key, int velocity) {
     // Retriggering a key releases the old voice; drums replace it outright.
     for (auto& v : voices_) {
         if (v.stage == Voice::Stage::Off || v.channel != ch || v.key != key) continue;
-        if (c.drums) v.stage = Voice::Stage::Off;
+        if (c.drums) cut(v);
         else if (v.held) release(v);
     }
+    if (c.drums && (key == 42 || key == 44))  // closing the hi-hat ends the open one
+        for (auto& v : voices_)
+            if (v.stage != Voice::Stage::Off && v.channel == ch && v.drum && v.key == 46 && !v.region) cut(v);
     if (fontActive(ch) && startFontVoices(ch, key, velocity)) return;
 
     // Free voice, else the oldest released one, else the oldest of all.
@@ -388,6 +411,17 @@ void Synth::noteOn(int ch, int key, int velocity) {
     v.engine.noise = v.noise;
     *best = v;
     if (chasing_) chaseStart_[best - voices_.data()] = chaseEvent_;
+}
+
+// Ends a drum at once, but without the click of stopping dead.
+void Synth::cut(Voice& v) {
+    if (v.region) {
+        v.stage = Voice::Stage::Off;
+        return;
+    }
+    v.held = v.pedalled = false;
+    v.inst.release = 0.006f;
+    v.stage = Voice::Stage::Release;
 }
 
 void Synth::noteOff(int ch, int key) {
@@ -451,6 +485,7 @@ void Synth::control(int ch, int controller, int value) {
             break;
         case 121:
             c.mod = 0;
+            c.pressure = 0;
             c.bend = 0;
             c.expression = 127;
             c.sustain = false;
@@ -527,17 +562,19 @@ bool Synth::channelWave(int ch, Wave& out) const {
         }
         out = in.wave == kCustomWave ? settings_.custom : wave(in.wave);
         if (in.osc == Osc::Sampled) {
-            for (int i = 0; i < 32; ++i)
-                out[i] = int8_t(std::lround(sample(in.source)[i * kSampleLength / 32] * 127));
+            const double hz = 440.0 * std::pow(2.0, (latest->key - 69) / 12.0);
+            const Sample& s = latest->recording ? *latest->recording : sample(in.source, hz);
+            for (int i = 0; i < 32; ++i)  // one cycle of the loop
+                out[i] = int8_t(std::lround(std::clamp(readSmooth(s, kSampleLength + i * kSampleRate / s.root / 32), -1.0f, 1.0f) * 127));
             return true;
         }
         if (in.osc == Osc::Fm4) {
             const Patch& p = patch(in.source);
             FmState state;
             float levels[4];
-            operatorLevels(p, latest->age, levels);
+            operatorLevels(p, latest->age, 1, levels);
             for (int i = 0; i < 32; ++i)
-                out[i] = int8_t(std::lround(fm4(p, state, levels, 1.0 / 32) * 127));
+                out[i] = int8_t(std::lround(std::clamp(fm4(p, state, levels, 1.0 / 32), -1.0f, 1.0f) * 127));
             return true;
         }
         for (int i = 0; i < 32 && in.osc != Osc::Table; ++i) {
@@ -606,6 +643,11 @@ void Synth::endChase() {
 }
 
 void Synth::render(float* stereo, int frames) {
+    // Short blocks, so the sound does not depend on how much is asked for at once.
+    for (; frames > 0; frames -= kBlock, stereo += kBlock * 2) renderBlock(stereo, std::min(frames, kBlock));
+}
+
+void Synth::renderBlock(float* stereo, int frames) {
     std::fill(stereo, stereo + frames * 2, 0.0f);
     const double dt = 1.0 / rate_;
     const float smooth = float(1 - std::exp(-dt / 0.004));  // 4 ms, avoids zipper noise
@@ -646,6 +688,8 @@ void Synth::render(float* stereo, int frames) {
         const double tune = v.drum ? 0 : settings_.transpose + c.coarseTune - 64 + (c.fineTune - 8192) / 8192.0;
         const double bend = c.bend / 8192.0 * c.bendRange;
         double vib = v.age > 0.2 || wheel ? depth * std::sin(lfo_ * kTau) : 0;
+        if (in.natural)  // comes in gently
+            vib = (in.vibrato * std::clamp((v.age - 0.18) / 0.35, 0.0, 1.0) + wheel / 127.0 * 0.5) * std::sin(lfo_ * kTau);
         int arp = 0;
         if (own) {  // its own vibrato and arpeggio; the mod wheel still works
             vib = wheel / 127.0 * 0.5 * std::sin(lfo_ * kTau);
@@ -671,24 +715,34 @@ void Synth::render(float* stereo, int frames) {
                          !scc && !fm;
         const bool sampled = in.osc == Osc::Sampled && !scc && !fm;
         const bool chip4 = in.osc == Osc::Fm4 && !scc && !fm;
-        float levels[4] = {};
-        if (chip4) operatorLevels(patch(in.source), v.age, levels);  // slow enough per block
-        const Sample* table = sampled ? &cw::sample(in.source) : nullptr;
-        auto read = [table, &in](double phase) {  // linear interpolation unless stepped
-            const double at = phase * kSampleLength;
-            const int i = int(at);
-            const float t = in.stepped ? 0.0f : float(at - i);
-            const float s = (*table)[i & (kSampleLength - 1)] * (1 - t) + (*table)[(i + 1) & (kSampleLength - 1)] * t;
-            return in.stepped ? std::round(s * 127) / 127 : s;  // stepped samples are 8 bit
-        };
+        float levels[4] = {}, levelSteps[4] = {};
+        if (chip4) {  // the overtones fall smoothly across the block
+            const double hz = step / dt;
+            const float bright = float((0.85 + 0.65 * v.velocity) * std::clamp(std::pow(400 / hz, 0.3), 0.35, 1.3));
+            float after[4];
+            operatorLevels(patch(in.source), v.age, bright, levels);
+            operatorLevels(patch(in.source), v.age + frames * dt, bright, after);
+            for (int i = 0; i < 4; ++i) levelSteps[i] = (after[i] - levels[i]) / float(frames);
+        }
+        if (sampled && (!v.recording || v.source != in.source)) {
+            v.source = in.source;
+            v.recording = &cw::sample(in.source, step / dt);
+            v.samplePos = v.chorusPhase = v.age > 0.05 ? kSampleLength : 0;  // joined part way: past its start
+        }
+        const double pace = sampled ? step / dt / v.recording->root * kSampleRate * dt : 0;  // samples per sample
+        const SmoothWave* clean = in.natural && in.osc == Osc::Table && !scc && !fm && !own
+            ? &smoothWave(in.strikeWave >= 0 && v.age < in.strikeTime ? in.strikeWave : in.wave) : nullptr;
+        const double aboveRatio = in.aboveMix > 0 ? std::pow(2.0, in.above / 12.0) : 1;
+        const float round = float(1 - std::exp(-dt / 0.0008));
         const size_t slot = size_t(&v - voices_.data());
         EngineBlock block{v.kind, c.program, step, v.age, v.velocity, rate_,
                           strings_.data() + slot * stringSize_, stringSize_, &settings_.params};
         if (extra) prepare(block, v.engine);
-        auto oscillator = [&](double phase) -> float {
+        auto oscillator = [&](double phase, double by) -> float {
+            if (clean) return float(clean->at(phase, by));
             if (!psg) return w[int(phase * 32) & 31] / 127.0f;
-            if (in.osc == Osc::PsgPulse) return phase < width ? 0.6f : -0.6f;
-            if (in.osc == Osc::PsgSaw) return float(0.8 * (1 - 2 * phase));
+            if (in.osc == Osc::PsgPulse) return float(0.6 * smoothPulse(phase, by, width));
+            if (in.osc == Osc::PsgSaw) return float(0.8 * smoothSaw(phase, by));
             return float(phase < 0.5 ? 4 * phase - 1 : 3 - 4 * phase);
         };
 
@@ -720,13 +774,17 @@ void Synth::render(float* stereo, int frames) {
                 float tone = 0;
                 if (in.pitch > 0) {
                     const double progress = std::min(1.0, v.age / std::max(in.decay, 0.001f));
-                    const double hz = in.pitch + (in.pitchEnd - in.pitch) * progress;
+                    // A drum's pitch drops fast at first, then settles.
+                    const double drop = in.natural ? 1 - std::exp(-5 * progress) : progress;
+                    const double hz = in.pitch + (in.pitchEnd - in.pitch) * drop;
                     v.phase += hz * dt;
                     v.phase -= std::floor(v.phase);
-                    tone = oscillator(v.phase);
+                    tone = oscillator(v.phase, hz * dt);
                 }
                 if (in.noise > 0) {
                     v.noisePhase += in.noiseHz * dt;
+                    float sum = 0;
+                    int count = 0;
                     while (v.noisePhase >= 1) {
                         v.noisePhase -= 1;
                         if (in.lfsr) {  // 15-bit register, short mode taps bit 6
@@ -740,10 +798,14 @@ void Synth::render(float* stereo, int frames) {
                             v.noise ^= v.noise << 5;
                         }
                         v.noiseValue = (v.noise & 1) ? 0.65f : -0.65f;
+                        sum += v.noiseValue;
+                        ++count;
                     }
+                    if (in.natural && count > 1) v.noiseValue = sum / float(count);  // faster than the output: its average
                 }
                 sample = tone * (1 - in.noise) + v.noiseValue * in.noise;
                 if (in.click > 0 && v.age < in.click) {
+                    const float before = sample;
                     v.noisePhase += 14000 * dt;
                     while (v.noisePhase >= 1) {
                         v.noisePhase -= 1;
@@ -752,7 +814,9 @@ void Synth::render(float* stereo, int frames) {
                         v.noise ^= v.noise << 5;
                         v.noiseValue = (v.noise & 1) ? 0.65f : -0.65f;
                     }
-                    sample = v.noiseValue;
+                    // The noise gives way to the drum rather than being switched off.
+                    const float share = in.natural ? float(1 - v.age / in.click) : 1.0f;
+                    sample = before + (v.noiseValue - before) * share;
                 }
             } else if (fm) {
                 const float mod = float(std::sin(v.modPhase * kTau + v.feedback * in.feedback));
@@ -768,17 +832,35 @@ void Synth::render(float* stereo, int frames) {
                 sample = engineSample(block, v.engine);
             } else if (chip4) {
                 sample = fm4(patch(in.source), v.fm, levels, step);
+                for (int i = 0; i < 4; ++i) levels[i] += levelSteps[i];
+                v.offset += (sample - v.offset) * float(120 * dt);  // FM leaves a constant offset, which thumps
+                sample -= v.offset;
             } else if (sampled) {
-                sample = read(v.phase);
+                auto read = [&](double at, double by) {
+                    return in.stepped ? readStepped(*v.recording, at, by) : readSmooth(*v.recording, at);
+                };
+                sample = read(v.samplePos, pace);
                 if (in.chorus > 0) {
-                    sample = (sample + read(v.chorusPhase)) * 0.6f;
-                    v.chorusPhase += step * (1 + in.chorus * 0.0595);
+                    const double by = pace * (1 + in.chorus * 0.0595);
+                    sample = (sample + read(v.chorusPhase, by)) * 0.7f;
+                    v.chorusPhase += by;
+                    wrapSample(v.chorusPhase);
+                }
+                v.samplePos += pace;
+                wrapSample(v.samplePos);
+            } else {
+                sample = oscillator(v.phase, step);
+                if (in.natural && in.chorus > 0) {  // a second generator beside the first
+                    const double by = step * (1 + in.chorus * 0.0595);
+                    sample = (sample + oscillator(v.chorusPhase, by)) * 0.7f;
+                    v.chorusPhase += by;
                     v.chorusPhase -= std::floor(v.chorusPhase);
                 }
-                v.phase += step;
-                v.phase -= std::floor(v.phase);
-            } else {
-                sample = oscillator(v.phase);
+                if (in.aboveMix > 0 && step * aboveRatio < 0.45) {
+                    sample = (sample + oscillator(v.modPhase, step * aboveRatio) * in.aboveMix) / (1 + in.aboveMix * 0.5f);
+                    v.modPhase += step * aboveRatio;
+                    v.modPhase -= std::floor(v.modPhase);
+                }
                 v.phase += step;
                 v.phase -= std::floor(v.phase);
             }
@@ -802,11 +884,18 @@ void Synth::render(float* stereo, int frames) {
             v.age += dt;
             v.gain += (target - v.gain) * smooth;
             float amp = v.level * v.velocity * v.gain;
-            // Rounding up keeps quiet notes from vanishing.
-            if (in.steps > 0 && !scc && !fm) amp = std::ceil(amp * in.steps - 0.001f) / in.steps;
+            if (in.natural && !scc && !fm) {
+                // Only the envelope moves in steps, and its last one fades, so notes end without a tick.
+                float level = v.level * v.level;
+                if (in.steps > 0 && level * in.steps > 1) level = std::ceil(level * in.steps - 0.001f) / in.steps;
+                v.shape += (level - v.shape) * round;
+                amp = v.shape * v.velocity * v.gain;
+            } else if (in.steps > 0 && !scc && !fm) {
+                amp = std::ceil(amp * in.steps - 0.001f) / in.steps;  // up, so quiet notes do not vanish
+            }
             // The chip sets are level matched to the wavetable one.
             // Set order: Full, Pulse, Chip, NES, Amiga, SNES, Genesis, GB, GBA, X16, SF2, Triangle.
-            static constexpr float kTrim[] = {1, 1, 1, .82f, .72f, .9f, .76f, .82f, .72f, .7f, 1, .72f, .9f};
+            static constexpr float kTrim[] = {1, 1, 1, .92f, .97f, 1.18f, .80f, .96f, .95f, .72f, 1, .78f, .9f};
             static constexpr float kEngineTrim[] = {1, 1, 1.25f, 1, 3.0f, 0.88f};
             const float trim = scc || fm ? 1.0f
                                : v.kind > Engine::Fm ? kEngineTrim[int(v.kind)]
@@ -861,8 +950,8 @@ void Synth::render(float* stereo, int frames) {
     for (int n = 0; n < frames; ++n) {
         lpLeft_ += (stereo[2 * n] - lpLeft_) * a;
         lpRight_ += (stereo[2 * n + 1] - lpRight_) * a;
-        stereo[2 * n] = std::clamp(lpLeft_, -1.0f, 1.0f);
-        stereo[2 * n + 1] = std::clamp(lpRight_, -1.0f, 1.0f);
+        stereo[2 * n] = soften(lpLeft_);
+        stereo[2 * n + 1] = soften(lpRight_);
     }
 }
 

@@ -537,7 +537,13 @@ void rollTab(App& app) {
             if (n.channel == app.editChannel && (selection ? n.selected : std::abs(x(n.start) - io.MousePos.x) < px(5)))
                 n.velocity = uint8_t(value);
     }
-    if (ImGui::IsItemDeactivated()) commitNotes(app);
+    if (ImGui::IsItemDeactivated() && !app.undo.empty()) {
+        const auto& before = app.undo.back().notes;
+        const bool same = std::equal(app.notes.begin(), app.notes.end(), before.begin(), before.end(),
+                                     [](const cw::Note& a, const cw::Note& b) { return a.velocity == b.velocity; });
+        if (same) app.undo.pop_back();  // a click that changed nothing
+        else commitNotes(app);
+    }
     draw->AddRectFilled(base, ImVec2(base.x + size.x, base.y + height), ink(cw::mix(t.background, t.text, 0.05f)));
     draw->AddText(ImVec2(base.x + 2, base.y + 2), ink(t.text, 140), tr("Vel"));
     for (const auto& n : app.notes) {

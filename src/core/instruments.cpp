@@ -113,119 +113,166 @@ const char* const kNames[128] = {
     "Tinkle Bell", "Agogo", "Steel Drums", "Woodblock", "Taiko", "Melodic Tom", "Synth Drum", "Reverse Cymbal",
     "Fret Noise", "Breath Noise", "Seashore", "Bird Tweet", "Telephone", "Helicopter", "Applause", "Gunshot"};
 
-// Three pulse widths and the stepped triangle; volume moves in 16 steps.
-Instrument famicom(int program) {
-    const int family = program / 8;
-    const Family& f = kFamilies[family];
-    static constexpr int kDuty[16] = {
-        kPulse25, kPulse12, kSquare,  kPulse12, kNesTriangle, kPulse25, kSquare,  kPulse25,
-        kSquare,  kNesTriangle, kSquare, kPulse25, kPulse12, kPulse12, kNesTriangle, kPulse12};
-    Instrument i;
-    i.wave = kDuty[family];
-    if (program >= 80 && program < 88) i.wave = program % 2 ? kPulse25 : kSquare;
-    i.attack = std::min(f.a, 0.03f);
-    i.decay = f.d;
-    i.sustain = f.s;
-    i.release = std::min(f.r, 0.08f);
-    i.vibrato = f.v > 0 ? 0.18f : 0;
-    i.steps = i.wave == kNesTriangle ? 0 : 15;  // the triangle has no volume steps
+// The console sets give in the level that is heard; the envelope runs on its
+// square root, since `natural` squares it again.
+Instrument natural(Instrument i) {
+    i.natural = true;
+    i.sustain = std::sqrt(i.sustain);
+    if (i.sustain < 0.3f) i.decay *= 1.5f;  // the curve is near silence for much of it
+    i.release *= 1.4f;
     return i;
 }
 
-// Tracker-style 8-bit samples, replayed without smoothing.
-Instrument amiga(int program) {
-    static constexpr int kSource[16] = {
-        kSmPiano, kSmBell, kSmOrgan, kSmGuitar, kSmBass, kSmStrings, kSmStrings, kSmBrass,
-        kSmReed,  kSmFlute, kSmLead, kSmPad,    kSmPad,  kSmGuitar,  kSmMallet,  kSmLead};
+// The envelope of the General MIDI family, within what a set's machine could do.
+Instrument shaped(int program, float slowest, float longest) {
     const Family& f = kFamilies[program / 8];
     Instrument i;
-    i.osc = Osc::Sampled;
-    i.source = kSource[program / 8];
-    i.stepped = true;
-    i.attack = f.a;
-    i.decay = f.d * 0.8f;
+    i.attack = std::min(f.a, slowest);
+    i.decay = f.d;
     i.sustain = f.s;
-    i.release = f.r;
-    i.vibrato = f.v > 0 ? f.v + 0.12f : 0;  // tracker vibrato is obvious
-    i.steps = 64;
+    i.release = std::min(f.r, longest);
+    i.vibrato = f.v;
+    if (program == 45) i.decay = .30f, i.sustain = 0, i.attack = .002f, i.vibrato = 0;                // pizzicato
+    if (program == 46) i.decay = 1.2f, i.sustain = 0, i.attack = .002f, i.vibrato = 0;                // harp
+    if (program == 47) i.decay = .70f, i.sustain = 0, i.attack = .002f, i.vibrato = 0;                // timpani
+    if (program == 55) i.decay = .45f, i.sustain = .10f, i.attack = .002f, i.vibrato = 0;             // orchestra hit
+    if (program == 28) i.decay = .18f;                                                                // muted guitar
+    if (program == 29 || program == 30) i.decay = .6f, i.sustain = .6f, i.vibrato = .05f;             // driven guitars
     return i;
+}
+
+int widthOf(char c) { return c == '1' ? kPulse12 : c == '2' ? kPulse25 : c == '5' ? kSquare : int(kNesTriangle); }
+
+// Three pulse widths and the stepped triangle; volume moves in 16 steps. Many
+// notes begin on another width for a frame or two, as the games' music did.
+Instrument famicom(int program) {
+    // One letter per program: the width it settles on, and the one it starts with.
+    static constexpr const char* kSettled[16] = {
+        "22252211", "5t5t1522", "55225555", "22521155", "tttttttt", "22222255", "22255255", "22212222",
+        "55221115", "55555tt5", "52t52522", "25525225", "52125252", "12121221", "5t5tttt1", "25t51522"};
+    static constexpr const char* kStarts[16] = {
+        "55525555", "1t1t2211", "22552222", "55252211", "tttttttt", "11111122", "55522522", "55555555",
+        "22555552", "22222tt2", "25t25255", "52252552", "15515121", "25252552", "1t1tttt5", "52t25255"};
+    Instrument i = shaped(program, 0.05f, 0.10f);
+    i.wave = widthOf(kSettled[program / 8][program % 8]);
+    i.strikeWave = widthOf(kStarts[program / 8][program % 8]);
+    i.strikeTime = i.strikeWave == i.wave ? 0 : 0.034f;
+    i.vibrato = i.vibrato > 0 ? 0.16f : 0;
+    i.steps = i.wave == kNesTriangle ? 0 : 15;  // the triangle has no volume steps
+    return natural(i);
+}
+
+struct Choice { int source; float chorus; };
+
+// Which recording the two sets that play samples use.
+Choice recordingFor(int program) {
+    static constexpr int kSource[16] = {
+        kSmPiano, kSmMallet, kSmOrgan, kSmGuitar, kSmBass, kSmStrings, kSmStrings, kSmBrass,
+        kSmReed,  kSmFlute,  kSmLead,  kSmPad,    kSmPad,  kSmGuitar,  kSmMallet,  kSmPad};
+    Choice c{kSource[program / 8], 0};
+    if (program == 4 || program == 5 || program == 9 || program == 10 || program == 14 || program == 88 ||
+        program == 98 || program == 112)
+        c.source = kSmBell;
+    if (program == 29 || program == 30) c.source = kSmDrive;
+    if (program == 45 || program == 46) c.source = kSmGuitar;
+    if (program == 47) c.source = kSmMallet;
+    if ((program >= 52 && program <= 54) || program == 85 || program == 91 || program == 94) c.source = kSmChoir;
+    if (program == 38 || program == 39 || program == 87) c.source = kSmLead;
+    if (program == 109 || program == 111) c.source = kSmReed;
+    if (program == 110) c.source = kSmStrings;
+    if (program / 8 == 6 || program / 8 == 11) c.chorus = 0.09f;
+    return c;
+}
+
+// Tracker-style 8-bit samples, held from one step to the next, then the
+// gentle filter of the machine's output.
+Instrument amiga(int program) {
+    Instrument i = shaped(program, 0.12f, 0.30f);
+    i.osc = Osc::Sampled;
+    i.source = recordingFor(program).source;
+    i.stepped = true;
+    i.cutoff = i.cutoffEnd = 7500;
+    i.vibrato = i.vibrato > 0 ? i.vibrato + 0.08f : 0;  // tracker vibrato is obvious
+    i.steps = 64;
+    return natural(i);
 }
 
 // Two pulse channels and a 4-bit wave channel.
 Instrument gameboy(int program) {
     static constexpr int kShape[16] = {
-        kPulse25, kGbBell, kGbOrgan, kPulse12, kGbBass, kSquare,  kGbSaw,   kPulse25,
+        kPulse25, kGbBell, kGbOrgan, kPulse12, kGbBass, kGbSaw,   kGbSaw,   kPulse25,
         kSquare,  kSquare, kPulse25, kGbOrgan, kGbBell, kPulse12, kPulse12, kGbSaw};
-    const Family& f = kFamilies[program / 8];
-    Instrument i;
+    Instrument i = shaped(program, 0.04f, 0.09f);
     i.wave = kShape[program / 8];
     if (program >= 80 && program < 88) i.wave = program % 2 ? kPulse25 : kSquare;
-    i.attack = std::min(f.a, 0.02f);
-    i.decay = f.d * 0.8f;
-    i.sustain = f.s;
-    i.release = std::min(f.r, 0.06f);
-    i.vibrato = f.v > 0 ? 0.15f : 0;
-    i.steps = i.wave >= kGbBass ? 8 : 15;
-    return i;
+    if (program >= 64 && program < 80 && program % 2) i.wave = kPulse25;
+    if (program == 45 || program == 46) i.wave = kPulse25;
+    if (program == 47) i.wave = kGbBass;
+    if (i.wave < kGbBass) {  // the pulses change width on the way in
+        i.strikeWave = i.wave == kSquare ? kPulse25 : kSquare;
+        i.strikeTime = 0.03f;
+    }
+    i.decay *= 0.9f;
+    i.vibrato = i.vibrato > 0 ? 0.14f : 0;
+    i.steps = 15;
+    return natural(i);
 }
 
 // The X16 pairs a YM2151 FM chip with a 16-voice pulse/saw/triangle generator.
 Instrument x16(int program) {
-    struct Sound { Osc osc; float duty, pwm; int patch; };
+    struct Sound { Osc osc; float duty, pwm; };
     static constexpr Sound kSounds[16] = {
-        {Osc::Fm4, 0, 0, 0},            {Osc::Fm4, 0, 0, 1},            {Osc::Fm4, 0, 0, 2},
-        {Osc::PsgPulse, .22f, .06f, 0}, {Osc::PsgTriangle, 0, 0, 0},    {Osc::Fm4, 0, 0, 5},
-        {Osc::PsgSaw, 0, 0, 0},         {Osc::Fm4, 0, 0, 7},            {Osc::Fm4, 0, 0, 8},
-        {Osc::PsgTriangle, 0, 0, 0},    {Osc::PsgPulse, .50f, .22f, 0}, {Osc::PsgPulse, .35f, .30f, 0},
-        {Osc::Fm4, 0, 0, 12},           {Osc::PsgPulse, .12f, 0, 0},    {Osc::Fm4, 0, 0, 14},
-        {Osc::PsgSaw, 0, 0, 0}};
-    const Family& f = kFamilies[program / 8];
+        {Osc::Fm4, 0, 0},           {Osc::Fm4, 0, 0},          {Osc::Fm4, 0, 0},
+        {Osc::PsgPulse, .24f, .06f}, {Osc::Fm4, 0, 0},         {Osc::Fm4, 0, 0},
+        {Osc::PsgSaw, 0, 0},        {Osc::Fm4, 0, 0},          {Osc::Fm4, 0, 0},
+        {Osc::PsgTriangle, 0, 0},   {Osc::PsgPulse, .40f, .16f}, {Osc::PsgPulse, .35f, .22f},
+        {Osc::Fm4, 0, 0},           {Osc::PsgPulse, .15f, .03f}, {Osc::Fm4, 0, 0},
+        {Osc::PsgSaw, 0, 0}};
     const Sound& s = kSounds[program / 8];
-    Instrument i;
+    Instrument i = shaped(program, 0.15f, 0.40f);
     i.osc = s.osc;
     i.duty = s.duty;
     i.pwm = s.pwm;
-    i.source = s.patch;
-    i.attack = f.a;
-    i.decay = f.d;
-    i.sustain = f.s;
-    i.release = f.r;
-    i.vibrato = f.v;
-    i.steps = s.osc == Osc::Fm4 ? 0 : 63;
-    return i;
+    if (program == 29 || program == 30) i.osc = Osc::Fm4;             // driven guitars need FM
+    if (program == 81 || program == 84 || program == 86) i.osc = Osc::PsgSaw;
+    if (program >= 52 && program <= 54) i.osc = Osc::Fm4;             // voices
+    i.source = patchFor(program);
+    const int family = program / 8;
+    i.chorus = i.osc == Osc::Fm4 ? 0 : family == 6 || family == 10 || family == 11 ? 0.10f : 0;  // a second voice
+    i.steps = i.osc == Osc::Fm4 ? 0 : 63;
+    return natural(i);
 }
 
 // Looped samples with soft attacks; ensembles get a second detuned layer.
 Instrument snes(int program) {
-    static constexpr int kSource[16] = {
-        kSmPiano, kSmMallet, kSmOrgan, kSmGuitar, kSmBass, kSmStrings, kSmStrings, kSmBrass,
-        kSmReed,  kSmFlute,  kSmLead,  kSmPad,    kSmPad,  kSmGuitar,  kSmMallet,  kSmBell};
-    const Family& f = kFamilies[program / 8];
-    Instrument i;
+    const Choice choice = recordingFor(program);
+    Instrument i = shaped(program, 0.12f, 0.40f);
     i.osc = Osc::Sampled;
-    i.source = kSource[program / 8];
-    if (program == 14 || program == 98 || program == 112) i.source = kSmBell;
-    i.attack = std::max(f.a, 0.006f);
-    i.decay = f.d;
-    i.sustain = f.s;
-    i.release = std::max(f.r, 0.1f);
-    i.vibrato = f.v;
-    const int family = program / 8;
-    i.chorus = family == 5 || family == 6 || family == 11 ? 0.11f : 0;
-    return i;
+    i.source = choice.source;
+    i.chorus = choice.chorus;
+    i.attack = std::max(i.attack, 0.003f);
+    i.release = std::max(i.release, 0.1f);
+    return natural(i);
 }
 
 Instrument genesis(int program) {
-    const Family& f = kFamilies[program / 8];
-    Instrument i;
+    Instrument i = shaped(program, 0.12f, 0.30f);
     i.osc = Osc::Fm4;
-    i.source = program / 8;
-    i.attack = f.a;
-    i.decay = f.d;
-    i.sustain = f.s;
-    i.release = f.r;
-    i.vibrato = f.v;
-    return i;
+    i.source = patchFor(program);
+    return natural(i);
+}
+
+// Pure triangles. Overtones come from a second one above, and width from one beside it.
+Instrument triangle(int program) {
+    static constexpr int kAbove[16] = {12, 24, 12, 12, 0, 12, 0, 12, 19, 12, 12, 12, 24, 12, 24, 19};
+    static constexpr float kMix[16] = {.22f, .22f, .45f, .20f, 0, .16f, 0, .34f, .24f, .10f, .26f, .20f, .28f, .26f, .20f, .3f};
+    const int family = program / 8;
+    Instrument i = shaped(program, 0.12f, 0.35f);
+    i.osc = Osc::PsgTriangle;
+    i.above = kAbove[family];
+    i.aboveMix = kMix[family];
+    i.chorus = family == 6 || family == 11 ? 0.10f : 0;
+    return natural(i);
 }
 
 Instrument drum(float decay, float pitch, float pitchEnd, float noise, float noiseHz) {
@@ -257,9 +304,10 @@ Instrument melodic(InstrumentSet set, int program) {
     if (set == InstrumentSet::X16) return x16(program);
     if (set == InstrumentSet::Snes || set == InstrumentSet::Gba) return snes(program);
     if (set == InstrumentSet::Genesis) return genesis(program);
+    if (set == InstrumentSet::Triangle) return triangle(program);
     const Family& f = kFamilies[program / 8];
     Instrument i;
-    i.wave = set == InstrumentSet::Triangle ? int(kTriangle) : kVariants[program / 8][program % 8];
+    i.wave = kVariants[program / 8][program % 8];
     i.attack = f.a;
     i.decay = f.d;
     i.sustain = f.s;
@@ -268,7 +316,6 @@ Instrument melodic(InstrumentSet set, int program) {
     if (program == 47) i = {kTriangle, .001f, .6f, 0, .1f};           // timpani
     if (program == 45) i = {kPulse25, .001f, .35f, 0, .05f};          // pizzicato
     if (program == 119) i = {kBright, 1.2f, .05f, 0, .05f};           // reverse cymbal
-    if (set == InstrumentSet::Triangle) i.wave = kTriangle;
     if (set == InstrumentSet::Pulse) {
         if (program / 8 == 4) i.wave = kTriangle;
         else if (i.wave != kPulse25 && i.wave != kPulse12) i.wave = program % 2 ? kPulse25 : kSquare;
@@ -308,17 +355,31 @@ Instrument percussion(DrumSet set, int key) {
     } else if (set == DrumSet::Famicom) {  // triangle kick and toms, register noise
         i.steps = 15;
         i.lfsr = true;
+        const bool snare = key == 38 || key == 40;
         const bool kickOrTom = key == 35 || key == 36 || key == 41 || key == 43 || key == 45 ||
                                key == 47 || key == 48 || key == 50;
         if (kickOrTom) {
             i.wave = kNesTriangle;
             i.noise = 0;
             i.steps = 0;
+            i.pitch *= 1.5f;
+            i.click = 0.006f;  // the noise channel joins in for a moment
+        } else if (snare) {    // noise, with the triangle knocking underneath
+            i.wave = kNesTriangle;
+            i.pitch = key == 38 ? 260.f : 330.f;
+            i.pitchEnd = 120;
+            i.noise = 0.72f;
+            i.noiseHz = 13983;
         } else {
             i.noiseHz = i.noiseHz > 0 ? i.noiseHz : std::max(4000.f, i.pitch * 10);
             i.noise = 1;
             i.pitch = i.pitchEnd = 0;
             i.shortNoise = key == 37 || key == 51 || key == 53 || key == 56 || key >= 75;
+            // The nearest of the rates the noise channel has.
+            float best = 0;
+            for (int period : {8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068})
+                if (const float hz = 1789773.f / float(period); std::abs(hz - i.noiseHz) < std::abs(best - i.noiseHz)) best = hz;
+            i.noiseHz = best;
         }
     } else if (set == DrumSet::Amiga) {  // short 8-bit samples at tracker rates
         i.hold = i.pitch > 0 ? 8287.f : 16574.f;
@@ -328,9 +389,11 @@ Instrument percussion(DrumSet set, int key) {
         i.lfsr = true;
         i.steps = 15;
         if (i.pitch > 0) {
-            i.wave = kSquare;
-            i.noise = key == 38 || key == 40 ? 0.8f : 0;
-            i.noiseHz = i.noise > 0 ? 9000.f : 0;
+            const bool snare = key == 38 || key == 40, low = i.pitch < 300 && !snare;
+            i.wave = low ? int(kNesTriangle) : int(kSquare);  // kicks and toms on the wave channel
+            if (low) i.pitch *= 1.4f, i.click = 0.005f;
+            i.noise = snare ? 0.8f : 0;
+            i.noiseHz = snare ? 11000.f : 0;
         }
         i.shortNoise = key == 37 || key == 56 || key >= 75;
         i.decay *= 0.8f;
@@ -345,7 +408,7 @@ Instrument percussion(DrumSet set, int key) {
         i.decay *= 1.15f;
     } else if (set == DrumSet::Genesis) {  // punchy 8-bit samples, shift-register hats
         if (i.pitch > 0) {
-            i.hold = 11025;
+            i.hold = 16000;
             i.steps = 0;
             i.pitch *= 1.3f;
             i.click = 0.008f;
@@ -353,6 +416,11 @@ Instrument percussion(DrumSet set, int key) {
             i.lfsr = true;
             i.steps = 15;
         }
+    }
+    if (set != DrumSet::Standard && set != DrumSet::Noise) {
+        i.natural = true;  // sweeps and levels fall away in a curve
+        i.decay *= 1.3f;
+        i.release *= 1.5f;
     }
     return i;
 }

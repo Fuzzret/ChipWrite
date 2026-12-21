@@ -29,13 +29,15 @@ public:
             value[i] = 0;
             if (!(r[2] & 0x80)) { phase_[i] = 0; continue; }
             const int period = (r[1] | (r[2] & 15) << 8) >> faster;
-            if (!(control_ & 1)) phase_[i] += cycles / ((i < 2 ? 16.0 : 14.0) * (period + 1));
+            const double by = control_ & 1 ? 0 : cycles / ((i < 2 ? 16.0 : 14.0) * (period + 1));
+            phase_[i] += by;
             phase_[i] -= std::floor(phase_[i]);
             if (i < 2) {
-                const bool high = (r[0] & 0x80) || phase_[i] * 16 < ((r[0] >> 4) & 7) + 1;
-                value[i] = high ? (r[0] & 15) / 15.0f : 0;
+                const float high = r[0] & 0x80 ? 1.0f : highPart(phase_[i], by, (((r[0] >> 4) & 7) + 1) / 16.0);
+                value[i] = high * (r[0] & 15) / 15.0f;
             } else {
-                value[i] = float(((r[0] & 63) * int(phase_[i] * 7) & 255) >> 3) / 15.0f;
+                auto height = [&r](int step) { return float(((r[0] & 63) * ((step % 7 + 7) % 7) & 255) >> 3) / 15.0f; };
+                value[i] = stairAverage(height, (phase_[i] - by) * 7, phase_[i] * 7);
             }
         }
     }
@@ -192,9 +194,10 @@ public:
         for (int i = 0; i < 2; ++i) {
             NesPulse& p = pulse_[i];
             static constexpr double kDuty[4] = {0.125, 0.25, 0.5, 0.75};
-            p.phase += cycles / (16.0 * (p.timer + 1));
+            const double by = cycles / (16.0 * (p.timer + 1));
+            p.phase += by;
             p.phase -= std::floor(p.phase);
-            value[i] = !p.length || p.phase >= kDuty[p.duty] ? 0 : p.envelope.level() / 15.0f;
+            value[i] = !p.length ? 0 : highPart(p.phase, by, kDuty[p.duty]) * p.envelope.level() / 15.0f;
         }
         value[2] = raw_ / 127.0f;
     }

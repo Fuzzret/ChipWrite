@@ -48,6 +48,7 @@ struct Config {
     int videoFps = 30;
     bool videoLyrics = true;
     bool checkUpdates = true;  // ask GitHub for a newer release at startup
+    std::string skipVersion;   // the release the user does not want to be told about
 };
 
 // A missing or damaged file, or a value out of range, leaves the default.

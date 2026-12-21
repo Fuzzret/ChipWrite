@@ -986,6 +986,95 @@ void applyScale(App& app) {
     ImGui::GetStyle() = style;
 }
 
+// Tells of a newer version, installs it, and offers to restart. Waits while
+// something else is being asked, a take is recorded, or the window is too small for it.
+void updateDialog(App& app) {
+    using Updating = App::Updating;
+    const char* title = tr("Update");
+    if (app.updating == Updating::None) return;
+    if (!ImGui::IsPopupOpen(title)) {
+        if (app.recording || app.afterDiscard || app.restart ||
+            ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
+        ImGui::OpenPopup(title);
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) return;
+    cw::Release release;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> g(app.statusLock);
+        release = app.update;
+        error = app.updateError;
+    }
+    const float width = std::min(px(460), ImGui::GetMainViewport()->WorkSize.x - px(40));
+    ImGui::Dummy(ImVec2(width, 0));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    const Updating state = app.updating;
+    bool close = false;
+    if (state == Updating::Found) {
+        ImGui::TextUnformatted((tr("A new version of ChipWrite is available: ") + release.version).c_str());
+        ImGui::TextDisabled("%s%s", tr("You have "), CHIPWRITE_VERSION);
+        if (!release.notes.empty()) {
+            const float height = std::min(px(220), ImGui::GetMainViewport()->WorkSize.y * 0.45f);
+            ImGui::BeginChild("notes", ImVec2(width, height), ImGuiChildFlags_Borders);
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextUnformatted(release.notes.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndChild();
+        }
+        if (release.file.empty()) {
+            if (ImGui::Button(tr("Open the download page"))) {
+                SDL_OpenURL(release.page.c_str());
+                close = true;
+            }
+        } else {
+            if (ImGui::Button(tr("Update now"))) app.deferred.push_back([&app] { installUpdate(app); });
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Later"))) close = true;
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Skip this version"))) {
+            app.config.skipVersion = release.version;
+            std::lock_guard<std::mutex> g(app.statusLock);
+            app.update = {};
+            close = true;
+        }
+    } else if (state == Updating::Working) {
+        ImGui::TextUnformatted((tr("Installing version ") + release.version).c_str());
+        ImGui::ProgressBar(app.updateProgress, ImVec2(width, 0));
+        if (ImGui::Button(tr("Cancel"))) app.stopUpdate = true;
+    } else if (state == Updating::Installed) {
+        ImGui::TextUnformatted((tr("Installed. ChipWrite has to restart to use version ") + release.version).c_str());
+        if (app.working) ImGui::TextDisabled("%s", tr("An export is still running."));
+        ImGui::BeginDisabled(app.working);
+        if (ImGui::Button(tr("Restart now"))) {
+            auto leave = [&app] { app.restart = app.quit = true; };
+            if (app.dirty) app.afterDiscard = leave;
+            else app.deferred.push_back(leave);
+            close = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Later"))) close = true;
+        if (close) {
+            std::lock_guard<std::mutex> g(app.statusLock);
+            app.update = {};
+        }
+    } else {
+        ImGui::TextUnformatted((tr("The update could not be installed: ") + error).c_str());
+        if (ImGui::Button(tr("Open the download page"))) {
+            SDL_OpenURL(release.page.c_str());
+            close = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Close"))) close = true;
+    }
+    if (close) app.updating = Updating::None;
+    if (app.updating == Updating::None) ImGui::CloseCurrentPopup();
+    ImGui::PopTextWrapPos();
+    ImGui::EndPopup();
+}
+
 void drawFrame(App& app) {
     std::lock_guard<std::mutex> g(app.lock);
     const ImGuiViewport* view = ImGui::GetMainViewport();
@@ -1040,7 +1129,7 @@ void drawFrame(App& app) {
         std::lock_guard<std::mutex> s(app.statusLock);
         if (!app.update.version.empty()) {
             if (ImGui::SmallButton((tr("Get version ") + app.update.version).c_str()))
-                SDL_OpenURL(app.update.page.c_str());
+                app.updating = App::Updating::Found;
             ImGui::SameLine();
         }
         ImGui::TextUnformatted(app.status.c_str());
@@ -1049,4 +1138,5 @@ void drawFrame(App& app) {
     settingsWindow(app);
     helpWindow(app);
     discardDialog(app);
+    updateDialog(app);
 }

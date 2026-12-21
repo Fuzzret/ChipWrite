@@ -16,7 +16,7 @@ Wayland and audio development packages):
 
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build
-    ctest --test-dir build
+    ctest --test-dir build -j 4
 
 The first configure downloads SDL3, Dear ImGui and the Xiph codec libraries (ogg,
 vorbis, FLAC). `-DCHIPWRITE_GUI=OFF` builds only the engine, tests and
@@ -38,7 +38,7 @@ itself.
 ## Releasing
 
 Set the version in `CMakeLists.txt`, edit `docs/release-notes.md`, then push a tag
-with the same number (`git tag v0.8.0 && git push origin v0.8.0`). GitHub Actions
+with the same number (`git tag v0.9.0 && git push origin v0.9.0`). GitHub Actions
 builds the zips and the installer and publishes the release. `scripts/package.ps1`
 makes the same zips locally.
 
@@ -99,7 +99,8 @@ makes the same zips locally.
 - Stem export, one file per channel
 - Equalizer, loudness levelling, transpose, tempo slider and saved sound presets
 - Mini player, media keys, "Open with" for MIDI files and a single window
-- Update check against the GitHub releases, at startup (can be turned off in Help)
+- Updates: tells of a new release at startup and installs it on request, both for the
+  installed program and an unzipped one (Windows; the check can be turned off in Help)
 - Keyboard: Space, arrows, N/P, S, L, Ctrl+O, Ctrl+E, Ctrl+S, Ctrl+Z, Ctrl+Y, F1
 - FM mode: two operators, 16 parts, 36 melodic and 5 rhythm voices
 - Analog (subtractive), phase distortion, plucked string and additive organ engines

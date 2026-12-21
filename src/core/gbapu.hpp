@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "nesapu.hpp"
+
 namespace cw {
 
 struct GbChannel {
@@ -72,16 +74,21 @@ public:
             if (!ch.on || (!left && !right) || !(io_[0x26] & 0x80)) continue;
             if (c < 2) {
                 static const double kDuty[4] = {0.125, 0.25, 0.5, 0.75};
-                ch.phase += 131072.0 / (2048 - ch.frequency) / rate;
+                const double by = 131072.0 / (2048 - ch.frequency) / rate;
+                ch.phase += by;
                 ch.phase -= std::floor(ch.phase);
-                value[c] = ch.phase < kDuty[io_[c ? 0x16 : 0x11] >> 6] ? ch.volume / 15.0f : 0;
+                value[c] = highPart(ch.phase, by, kDuty[io_[c ? 0x16 : 0x11] >> 6]) * ch.volume / 15.0f;
             } else if (c == 2) {
-                ch.phase += 65536.0 / (2048 - ch.frequency) / rate;
+                const double by = 65536.0 / (2048 - ch.frequency) / rate;
+                ch.phase += by;
                 ch.phase -= std::floor(ch.phase);
-                const int step = int(ch.phase * 32) & 31;
-                const int nibble = step & 1 ? io_[0x30 + step / 2] & 15 : io_[0x30 + step / 2] >> 4;
                 const int level = (io_[0x1C] >> 5) & 3;
-                value[c] = level ? (nibble >> (level - 1)) / 15.0f : 0;
+                auto height = [&](int step) {
+                    step &= 31;
+                    const int nibble = step & 1 ? io_[0x30 + step / 2] & 15 : io_[0x30 + step / 2] >> 4;
+                    return (nibble >> (level - 1)) / 15.0f;
+                };
+                value[c] = level ? stairAverage(height, (ch.phase - by) * 32, ch.phase * 32) : 0;
             } else {
                 const int divisor = io_[0x22] & 7, shift = io_[0x22] >> 4;
                 if (shift < 14) ch.phase += 524288.0 / (divisor ? divisor : 0.5) / double(2 << shift) / rate;

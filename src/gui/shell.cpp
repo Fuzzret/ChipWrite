@@ -22,6 +22,7 @@ std::filesystem::path toPath(const std::string& s) { return std::filesystem::pat
 
 #ifdef _WIN32
 const wchar_t* const kTypes[] = {L".mid", L".midi", L".rmi", L".smf"};
+HANDLE running = nullptr;  // tells other copies that this one is open
 std::vector<MediaKey> pressed;  // only the main thread touches this
 
 bool setValue(const std::wstring& key, const wchar_t* name, const std::wstring& value) {
@@ -109,9 +110,61 @@ void openDefaultApps() {
 #endif
 }
 
+std::string programPath() {
+#ifdef _WIN32
+    std::wstring path(32768, L'\0');
+    path.resize(GetModuleFileNameW(nullptr, path.data(), DWORD(path.size())));
+    const std::u8string s = std::filesystem::path(path).u8string();
+    return std::string(s.begin(), s.end());
+#else
+    return {};
+#endif
+}
+
+void recordVersion(const std::string& version) {
+#ifdef _WIN32
+    const std::wstring key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
+                             L"{7C1A52F4-3B8E-4E0B-9C57-8F1D0C6B2A91}_is1";  // AppId in installer/chipwrite.iss
+    HKEY handle;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_QUERY_VALUE, &handle)) return;
+    wchar_t where[1024] = L"";
+    DWORD size = sizeof where - sizeof(wchar_t);
+    const LONG result = RegQueryValueExW(handle, L"InstallLocation", nullptr, nullptr, reinterpret_cast<BYTE*>(where), &size);
+    RegCloseKey(handle);
+    std::error_code error;
+    const auto here = toPath(programPath()).parent_path();
+    if (result != ERROR_SUCCESS || !std::filesystem::equivalent(where, here, error)) return;  // another copy is the installed one
+    const std::wstring wide(version.begin(), version.end());
+    setValue(key, L"DisplayVersion", wide);
+    setValue(key, L"DisplayName", L"ChipWrite version " + wide);
+#else
+    (void)version;
+#endif
+}
+
+bool restart(const std::vector<std::string>& arguments) {
+#ifdef _WIN32
+    if (running) CloseHandle(running);  // or the new copy would hand over to this one
+    running = nullptr;
+    std::wstring line = L'"' + toPath(programPath()).wstring() + L'"';
+    for (const auto& a : arguments) line += L" \"" + toPath(a).wstring() + L'"';
+    STARTUPINFOW start{};
+    start.cb = sizeof start;
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(toPath(programPath()).c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &start,
+                        &process)) return false;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+#else
+    (void)arguments;
+    return false;
+#endif
+}
+
 bool handToRunningCopy(const std::string& dataDir, const std::vector<std::string>& files) {
 #ifdef _WIN32
-    CreateMutexW(nullptr, FALSE, L"Local\\ChipWrite.running");  // held until this process ends
+    running = CreateMutexW(nullptr, FALSE, L"Local\\ChipWrite.running");  // held until this process ends
     if (GetLastError() != ERROR_ALREADY_EXISTS) return false;
     // Selecting several files in Explorer starts several copies at once, so
     // wait for the file if another one is writing it.

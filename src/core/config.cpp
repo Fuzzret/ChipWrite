@@ -117,6 +117,7 @@ Config loadConfig(const std::string& utf8Path) {
         else if (key == "shuffle" && n >= 0) c.shuffle = n != 0;
         else if (key == "repeat" && n >= 0 && n <= 2) c.repeat = n;
         else if (key == "checkupdates" && n >= 0) c.checkUpdates = n != 0;
+        else if (key == "skipversion") c.skipVersion = value;
         else if (key == "mididevice") c.midiDevice = value;
         else if (key == "ripseconds") number(value, c.ripSeconds, 10, 3600);
         else if (key == "alltracks" && n >= 0) c.allTracks = n != 0;
@@ -203,6 +204,7 @@ std::string configText(const Config& c) {
     text("mididevice", c.midiDevice);
     put("liveprogram", c.liveProgram);
     put("checkupdates", c.checkUpdates);
+    text("skipversion", c.skipVersion);
     put("ripseconds", c.ripSeconds);
     put("alltracks", c.allTracks);
     for (const auto& t : c.trackLengths) text("tracklength", t);

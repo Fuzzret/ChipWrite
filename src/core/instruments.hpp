@@ -52,6 +52,13 @@ struct Instrument {
     bool shortNoise = false;  // its short, metallic loop
     float click = 0;          // seconds of noise before the tone starts
     bool stepped = false;     // samples played without smoothing
+    // How the console sets shape a note: levels curve rather than fall in a
+    // straight line, vibrato fades in, waves are free of aliasing.
+    bool natural = false;
+    int strikeWave = -1;      // waveform of the first moment
+    float strikeTime = 0;     // seconds it lasts
+    int above = 0;            // a second triangle this many semitones up
+    float aboveMix = 0;       // and its share of the sound
     int source = 0;           // sample or FM patch number
     int user = -1;            // program in the user's instrument pack
     float chorus = 0;         // second sample voice, detuned by this many semitones

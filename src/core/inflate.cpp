@@ -57,19 +57,8 @@ struct Huffman {
     }
 };
 
-}  // namespace
-
-std::vector<uint8_t> gunzip(const std::vector<uint8_t>& d, size_t most) {
-    if (d.size() < 18 || d[0] != 0x1F || d[1] != 0x8B || d[2] != 8) damaged();
-    size_t at = 10;
-    if (d[3] & 4) at += 2 + size_t(d[10] | d[11] << 8);
-    for (int flag : {8, 16})  // name and comment, each ending in zero
-        if (d[3] & flag) {
-            while (at < d.size() && d[at]) ++at;
-            ++at;
-        }
-    if (d[3] & 2) at += 2;
-
+// Unpacks the deflated data that starts at `at`.
+std::vector<uint8_t> inflate(const std::vector<uint8_t>& d, size_t at, size_t most) {
     static constexpr int kLength[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
                                         35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
     static constexpr int kDistance[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
@@ -128,6 +117,73 @@ std::vector<uint8_t> gunzip(const std::vector<uint8_t>& d, size_t most) {
             if (back > out.size() || out.size() + size_t(n) > most) damaged();
             for (int i = 0; i < n; ++i) out.push_back(out[out.size() - back]);
         }
+    }
+    return out;
+}
+
+uint32_t crc32(const std::vector<uint8_t>& data) {
+    static const std::array<uint32_t, 256> table = [] {
+        std::array<uint32_t, 256> t{};
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t v = i;
+            for (int bit = 0; bit < 8; ++bit) v = v & 1 ? v >> 1 ^ 0xEDB88320u : v >> 1;
+            t[i] = v;
+        }
+        return t;
+    }();
+    uint32_t c = 0xFFFFFFFFu;
+    for (uint8_t b : data) c = table[(c ^ b) & 255] ^ c >> 8;
+    return ~c;
+}
+
+}  // namespace
+
+std::vector<uint8_t> gunzip(const std::vector<uint8_t>& d, size_t most) {
+    if (d.size() < 18 || d[0] != 0x1F || d[1] != 0x8B || d[2] != 8) damaged();
+    size_t at = 10;
+    if (d[3] & 4) at += 2 + size_t(d[10] | d[11] << 8);
+    for (int flag : {8, 16})  // name and comment, each ending in zero
+        if (d[3] & flag) {
+            while (at < d.size() && d[at]) ++at;
+            ++at;
+        }
+    if (d[3] & 2) at += 2;
+    return inflate(d, at, most);
+}
+
+std::vector<ZipEntry> unzip(const std::vector<uint8_t>& d, size_t most) {
+    auto le = [&d](size_t at, int bytes) {
+        if (at > d.size() || d.size() - at < size_t(bytes)) damaged();
+        uint32_t v = 0;
+        for (int i = 0; i < bytes; ++i) v |= uint32_t(d[at + size_t(i)]) << (8 * i);
+        return v;
+    };
+    // The list of files is found from the end, where only a comment may follow.
+    if (d.size() < 22) damaged();
+    size_t end = d.size() - 22;
+    while (le(end, 4) != 0x06054B50) {
+        if (!end || d.size() - end > 22 + 65535) damaged();
+        --end;
+    }
+    size_t at = le(end + 16, 4);
+    std::vector<ZipEntry> out;
+    for (uint32_t left = le(end + 10, 2); left; --left) {
+        if (le(at, 4) != 0x02014B50) damaged();
+        const uint32_t flags = le(at + 8, 2), method = le(at + 10, 2), sum = le(at + 16, 4);
+        const size_t packed = le(at + 20, 4), size = le(at + 24, 4), name = le(at + 28, 2), local = le(at + 42, 4);
+        if (at + 46 + name > d.size() || (flags & 1) || size > most) damaged();
+        ZipEntry entry;
+        entry.name.assign(d.begin() + std::ptrdiff_t(at + 46), d.begin() + std::ptrdiff_t(at + 46 + name));
+        at += 46 + name + le(at + 30, 2) + le(at + 32, 2);
+        if (le(local, 4) != 0x04034B50) damaged();
+        const size_t from = local + 30 + le(local + 26, 2) + le(local + 28, 2);
+        if (from > d.size() || d.size() - from < packed) damaged();
+        if (method == 8) entry.data = inflate(d, from, size);
+        else if (method == 0) entry.data.assign(d.begin() + std::ptrdiff_t(from), d.begin() + std::ptrdiff_t(from + packed));
+        else damaged();
+        if (entry.data.size() != size || crc32(entry.data) != sum) damaged();
+        most -= size;
+        out.push_back(std::move(entry));
     }
     return out;
 }

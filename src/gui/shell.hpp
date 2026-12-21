@@ -18,6 +18,10 @@ void openDefaultApps();  // where Windows lets the user make it the default
 bool handToRunningCopy(const std::string& dataDir, const std::vector<std::string>& files);
 std::vector<std::string> takeHandedFiles(const std::string& dataDir);
 
+std::string programPath();                     // of the running program; empty if not known
+void recordVersion(const std::string& version);  // in the list of installed programs, if it is there
+bool restart(const std::vector<std::string>& arguments);  // starts it again; call last, before ending
+
 enum class MediaKey { PlayPause, Next, Previous, Stop };
 void enableMediaKeys(bool on);  // work while another program has the focus
 std::vector<MediaKey> takeMediaKeys();

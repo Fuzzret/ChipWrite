@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <cstdlib>
 #include <filesystem>
@@ -204,8 +205,10 @@ static void extraFeatures() {
 }
 
 // Every program and drum key in the chip sets sounds, stays in range and ends.
-static void chipSets() {
-    for (int set : {3, 4, 5, 6, 7, 8, 9, 11}) {
+// Every program and drum of a console set sounds at a sensible level and ends.
+template <int set>
+static void chipSet() {
+    {
         Settings cfg;
         cfg.instruments = InstrumentSet(set);
         cfg.drums = set <= 9 ? DrumSet(set - 1) : DrumSet::Standard;
@@ -529,6 +532,160 @@ static void updates() {
     CHECK(r.version == "1.2.0");
     CHECK(!parseRelease(R"({"html_url":"https://example.com/","tag_name":"v9"})", r));
     CHECK(!parseRelease(R"({"message":"Not Found"})", r));
+    CHECK(!parseRelease("", r) && !parseRelease("{", r) && !parseRelease(R"({"tag_name":"v1)", r));
+    CHECK(!parseRelease(std::string(100000, '['), r));
+    CHECK(!parseRelease(R"({"html_url":"https://github.com/Fuzzret/ChipWrite/releases/x","tag_name":"v1/../2"})", r));
+
+    // The zip is taken only from this project, by its exact name, and with a checksum.
+    const std::string digest(64, 'a');
+    auto answer = [&](const std::string& url, const std::string& sum) {
+        return R"({"tag_name":"v1.2.0","html_url":"https://github.com/Fuzzret/ChipWrite/releases/tag/v1.2.0","assets":[
+            {"name":"ChipWrite-1.2.0-windows-x64.zip","uploader":{"name":"x","size":3},"size":1234,"digest":)" + sum +
+               R"(,"browser_download_url":")" + url + R"("}],"body":"## New\r\n- **Bold** \"a\" \u00e9\ud83d\ude00\n* `b`"})";
+    };
+    const std::string good = "https://github.com/Fuzzret/ChipWrite/releases/download/v1.2.0/ChipWrite-1.2.0-windows-x64.zip";
+    CHECK(parseRelease(answer(good, "\"sha256:" + digest + "\""), r));
+    CHECK(r.file == "ChipWrite-1.2.0-windows-x64.zip" && r.size == 1234 && r.sha256 == digest);
+    CHECK(r.notes == "New\n- Bold \"a\" \xC3\xA9\xF0\x9F\x98\x80\n* b");
+    CHECK(parseRelease(answer(good, "\"sha256:" + digest + "\""), r, "windows-x86") && r.file.empty());
+    CHECK(parseRelease(answer(good, "null"), r) && r.file.empty() && r.version == "1.2.0");
+    CHECK(parseRelease(answer("https://example.com/ChipWrite-1.2.0-windows-x64.zip", "\"sha256:" + digest + "\""), r) && r.file.empty());
+
+    auto bytes = [](const std::string& s) { return std::vector<uint8_t>(s.begin(), s.end()); };
+    CHECK(sha256({}) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK(sha256(bytes("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(sha256(std::vector<uint8_t>(1000000, 'a')) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+
+    // An archive of files stored as they are.
+    auto zip = [&](const std::vector<std::pair<std::string, std::string>>& files) {
+        std::vector<uint8_t> out, list;
+        auto put = [](std::vector<uint8_t>& to, uint32_t v, int n) { for (int i = 0; i < n; ++i) to.push_back(uint8_t(v >> 8 * i)); };
+        for (const auto& [name, text] : files) {
+            uint32_t sum = ~0u;
+            for (char c : text) {
+                sum ^= uint8_t(c);
+                for (int i = 0; i < 8; ++i) sum = sum & 1 ? sum >> 1 ^ 0xEDB88320u : sum >> 1;
+            }
+            const uint32_t at = uint32_t(out.size()), size = uint32_t(text.size());
+            put(out, 0x04034B50, 4); put(out, 20, 2); put(out, 0, 8); put(out, ~sum, 4); put(out, size, 4);
+            put(out, size, 4); put(out, uint32_t(name.size()), 2); put(out, 0, 2);
+            out.insert(out.end(), name.begin(), name.end());
+            out.insert(out.end(), text.begin(), text.end());
+            put(list, 0x02014B50, 4); put(list, 20, 2); put(list, 20, 2); put(list, 0, 8); put(list, ~sum, 4);
+            put(list, size, 4); put(list, size, 4); put(list, uint32_t(name.size()), 2); put(list, 0, 12); put(list, at, 4);
+            list.insert(list.end(), name.begin(), name.end());
+        }
+        const uint32_t at = uint32_t(out.size());
+        out.insert(out.end(), list.begin(), list.end());
+        put(out, 0x06054B50, 4); put(out, 0, 4); put(out, uint32_t(files.size()), 2); put(out, uint32_t(files.size()), 2);
+        put(out, uint32_t(list.size()), 4); put(out, at, 4); put(out, 0, 2);
+        return out;
+    };
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / "chipwrite-update-test";
+    fs::remove_all(folder);
+    fs::create_directories(folder);
+    auto text = [&](const char* name) {
+        std::ifstream in(folder / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto fails = [&](const std::vector<uint8_t>& data) {
+        try { installRelease(data, folder.string(), "mine.exe"); } catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    std::ofstream(folder / "mine.exe") << "old program";
+    std::ofstream(folder / "song.mid") << "kept";
+    auto damagedZip = zip({{"chipwrite.exe", "MZ new"}});
+    damagedZip[30 + 13] ^= 1;
+    CHECK(fails(damagedZip) && fails(bytes("not a zip")) && fails(zip({{"README.md", "x"}})));
+    CHECK(fails(zip({{"chipwrite.exe", "MZ new"}, {"../out.txt", "x"}})) && fails(zip({{"chipwrite.exe", "MZ new"}, {"C:x", "x"}})));
+    fs::create_directories(folder / "LICENSE" / "inside");  // renamed out of the way, but the next one cannot be
+    fs::create_directories(folder / ("README.md" + std::string(".chipwrite-old")) / "inside");
+    std::ofstream(folder / "README.md") << "old notes";
+    CHECK(fails(zip({{"chipwrite.exe", "MZ new"}, {"README.md", "new notes"}})));  // and everything is put back
+    CHECK(text("mine.exe") == "old program" && text("README.md") == "old notes" && !fs::exists(folder / "mine.exe.chipwrite-new"));
+    fs::remove_all(folder / "README.md.chipwrite-old");
+    CHECK(!fails(zip({{"chipwrite.exe", "MZ new"}, {"README.md", "new notes"}})));
+    CHECK(text("mine.exe") == "MZ new" && text("README.md") == "new notes" && text("song.mid") == "kept");
+    CHECK(text("mine.exe.chipwrite-old") == "old program");
+    cleanUpUpdate(folder.string());
+    CHECK(!fs::exists(folder / "mine.exe.chipwrite-old") && text("mine.exe") == "MZ new" && text("song.mid") == "kept");
+    fs::remove_all(folder);
+
+    Config skipping;
+    skipping.skipVersion = "1.2.0";
+    CHECK(configText(skipping).find("skipversion=1.2.0") != std::string::npos);
+}
+
+// How the console sets behave beyond their levels.
+static void consoleSound() {
+    auto start = [](int set) {
+        auto s = std::make_unique<Synth>(48000);
+        Settings cfg;
+        cfg.instruments = InstrumentSet(set);
+        if (set < 10) cfg.drums = DrumSet(set - 1);
+        cfg.reverb = 0;
+        cfg.detuneCents = 0;
+        s->setSettings(cfg);
+        return s;
+    };
+    for (int set : {3, 4, 5, 6, 7, 9, 11}) {
+        double offset = 0, below = 0;
+        for (int program = 0; program < 128; program += 5) {
+            auto s = start(set);
+            std::vector<float> b(2 * 9600);
+            s->message(0, 0xC0, uint8_t(program), 0);
+            s->message(0, 0x90, 96, 110);
+            s->render(b.data(), 4800);
+            s->render(b.data(), 9600);
+            double mean = 0, power = 0, low = 0;
+            for (int i = 0; i < 9600; ++i) mean += b[2 * i] / 9600, power += double(b[2 * i]) * b[2 * i];
+            // Tones below the note played can only come from aliasing.
+            for (int hz = 100; hz < 900; hz += 5) {
+                const double w = 6.283185307179586 * hz / 48000, k = 2 * std::cos(w);
+                double x = 0, y = 0;
+                for (int i = 0; i < 9600; ++i) {
+                    const double window = 0.5 - 0.5 * std::cos(6.283185307179586 * i / 9600);
+                    const double z = b[2 * i] * window + k * x - y;
+                    y = x;
+                    x = z;
+                }
+                low += (x * x + y * y - k * x * y) / 9600;
+            }
+            offset = std::max(offset, std::abs(mean));
+            below = std::max(below, low / std::max(power, 1e-9));
+        }
+        CHECK(offset < 0.002);
+        CHECK(below < 0.004);
+
+        // How much is asked for at once makes no more than a slight difference.
+        auto one = start(set), many = start(set);
+        std::vector<float> a(2 * 12800), c(2 * 12800);
+        for (Synth* s : {one.get(), many.get()}) s->message(0, 0x90, 60, 110);
+        one->render(a.data(), 12800);
+        for (int i = 0; i < 100; ++i) many->render(c.data() + i * 256, 128);
+        float apart = 0;
+        for (size_t i = 0; i < a.size(); ++i) apart = std::max(apart, std::abs(a[i] - c[i]));
+        CHECK(apart < 1e-6f);
+
+        // A drum hit again takes over without a jump.
+        auto s = start(set);
+        std::vector<float> d(2 * 1024);
+        s->message(9, 0x99, 36, 110);
+        s->render(d.data(), 1024);
+        const float last = d[2 * 1023];
+        s->message(9, 0x99, 36, 110);
+        s->render(d.data(), 64);
+        CHECK(std::abs(d[0] - last) < 0.02f);
+    }
+    // Closing the hi-hat ends the open one; resetting the controllers lets go of the pressure.
+    auto s = start(3);
+    std::vector<float> b(2 * 4800);
+    s->message(9, 0x99, 46, 110);
+    s->render(b.data(), 480);
+    s->message(9, 0x99, 42, 110);
+    s->render(b.data(), 960);
+    CHECK(s->activeVoices() == 1);
 }
 
 static void editingAndSaving() {
@@ -1484,30 +1641,8 @@ static void skinFiles() {
     CHECK(!parseSkin("", skin) && skin.name == "Mine");
 }
 
-int main() {
-    regressions();
-    listsAndSettings();
-    timeAndCurves();
-    singing();
-    moduleExport();
-    cartridgeChips();
-    compressedFiles();
-    skinFiles();
-    modules();
-    libraryAndFading();
-    instruments();
-    composing();
-    editingAndSaving();
-    mixing();
-    updates();
-    playlistAndVisuals();
-    soundOptions();
-    video();
-    exports();
-    engines();
-    soundFonts();
-    chipSets();
-    extraFeatures();
+// Volume, seeking, the pedal and the rest of what every song relies on.
+void playback() {
     // Held C with CC7 100 -> 20 -> 100 (organ program, so the level holds).
     Track cc7;
     cc7.at(0, {0xC0, 16}).at(0, {0xB0, 7, 100}).at(0, {0x90, 60, 72})
@@ -1568,6 +1703,57 @@ int main() {
         bool threw = false;
         try { parseMidi({'M','T','h','d',0,0,0,6,0,0}); } catch (const std::exception&) { threw = true; }
         CHECK(threw);
+    }
+}
+
+const struct { const char* name; void (*run)(); } kGroups[] = {
+    {"regressions", regressions},
+    {"listsAndSettings", listsAndSettings},
+    {"timeAndCurves", timeAndCurves},
+    {"singing", singing},
+    {"moduleExport", moduleExport},
+    {"cartridgeChips", cartridgeChips},
+    {"compressedFiles", compressedFiles},
+    {"skinFiles", skinFiles},
+    {"modules", modules},
+    {"libraryAndFading", libraryAndFading},
+    {"instruments", instruments},
+    {"composing", composing},
+    {"editingAndSaving", editingAndSaving},
+    {"mixing", mixing},
+    {"updates", updates},
+    {"consoleSound", consoleSound},
+    {"playlistAndVisuals", playlistAndVisuals},
+    {"soundOptions", soundOptions},
+    {"video", video},
+    {"exports", exports},
+    {"engines", engines},
+    {"soundFonts", soundFonts},
+    {"famicomSet", chipSet<3>},
+    {"amigaSet", chipSet<4>},
+    {"snesSet", chipSet<5>},
+    {"genesisSet", chipSet<6>},
+    {"gameBoySet", chipSet<7>},
+    {"gbaSet", chipSet<8>},
+    {"x16Set", chipSet<9>},
+    {"triangleSet", chipSet<11>},
+    {"extraFeatures", extraFeatures},
+    {"playback", playback},
+};
+
+// Runs every group, or only those named, so that they can be run side by side.
+int main(int argc, char** argv) {
+    int ran = 0;
+    for (const auto& group : kGroups) {
+        bool wanted = argc < 2;
+        for (int i = 1; i < argc; ++i) wanted = wanted || !std::strcmp(argv[i], group.name);
+        if (!wanted) continue;
+        group.run();
+        ++ran;
+    }
+    if (ran < (argc < 2 ? 1 : argc - 1)) {
+        std::printf("no such group\n");
+        return 1;
     }
     std::printf(failures ? "%d check(s) failed\n" : "all checks passed\n", failures);
     return failures ? 1 : 0;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ChipWrite VERSION 0.8.0 LANGUAGES C CXX)
+project(ChipWrite VERSION 0.9.0 LANGUAGES C CXX)
 
 # Link the C++ runtime statically, so the programs run without a redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -76,7 +76,15 @@ endif()
 enable_testing()
 add_executable(core_tests tests/test_core.cpp)
 target_link_libraries(core_tests PRIVATE chipcore)
-add_test(NAME core COMMAND core_tests)
+# One test per group in tests/test_core.cpp, so they can run side by side.
+foreach(group
+    regressions listsAndSettings timeAndCurves singing moduleExport cartridgeChips
+    compressedFiles skinFiles modules libraryAndFading instruments composing
+    editingAndSaving mixing updates consoleSound playlistAndVisuals soundOptions video
+    exports engines soundFonts extraFeatures playback famicomSet amigaSet
+    snesSet genesisSet gameBoySet gbaSet x16Set triangleSet)
+  add_test(NAME ${group} COMMAND core_tests ${group})
+endforeach()
 
 if(CHIPWRITE_GUI)
   include(FetchContent)

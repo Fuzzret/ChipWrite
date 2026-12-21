@@ -14,4 +14,4 @@ if exist build\CMakeCache.txt (
 )
 "%CMAKE%" %FRESH% -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release %* || exit /b 1
 "%CMAKE%" --build build || exit /b 1
-"%CMAKE:cmake.exe=ctest.exe%" --test-dir build --output-on-failure
+"%CMAKE:cmake.exe=ctest.exe%" --test-dir build --output-on-failure -j 6

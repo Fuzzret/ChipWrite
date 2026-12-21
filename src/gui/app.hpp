@@ -162,6 +162,14 @@ struct App {
     std::thread updater;
     std::atomic<bool> checking{false};
     cw::Release update;  // a newer release, once found; guarded by statusLock
+    enum class Updating { None, Found, Working, Installed, Failed };
+    std::atomic<Updating> updating{Updating::None};  // where the update window has got to
+    std::atomic<bool> stopUpdate{false};
+    std::atomic<float> updateProgress{0};
+    std::string skipVersion;     // as it was when the check began
+    std::string updateError;     // guarded by statusLock
+    bool restart = false;        // start the new version when this one has closed
+    std::thread preparer;        // makes the console sets' recordings
     std::mutex statusLock;
     std::string status = "Drop MIDI files or folders on the window, or press Open.";
 
@@ -202,6 +210,7 @@ void applySound(App& app, const cw::SoundPreset& sound);      // lock held
 std::string presetFolder(const App& app);
 void setLiveProgram(App& app, int program);
 void checkForUpdates(App& app, bool announce);  // announce: also say when there is nothing new
+void installUpdate(App& app);  // downloads app.update and replaces the program's files
 
 // librarytab.cpp
 void libraryTab(App& app);
