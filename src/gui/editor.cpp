@@ -125,6 +125,43 @@ void editKeys(App& app) {
         for (auto& n : app.notes) n.selected = n.channel == app.editChannel;
 }
 
+// What to add to the selected notes. Each list shows the first one's choice.
+void effectsRow(App& app) {
+    const auto first = std::find_if(app.notes.begin(), app.notes.end(), [](const cw::Note& n) { return n.selected; });
+    const bool none = first == app.notes.end();
+    const cw::NoteFx now = none ? cw::NoteFx{} : first->fx;
+    ImGui::BeginDisabled(none);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(tr("Selected notes:"));
+    auto list = [&](const char* id, const auto& values, int current, const char* names, float width, auto apply) {
+        int choice = 0;
+        for (int i = 0; i < int(std::size(values)); ++i)
+            if (values[i] == current) choice = i;
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(px(width));
+        if (ImGui::Combo(id, &choice, names)) {
+            pushUndo(app);
+            for (auto& n : app.notes)
+                if (n.selected) apply(n.fx, values[choice]);
+            commitNotes(app);
+        }
+    };
+    static constexpr int kSlides[] = {0, -12, -5, -2, -1, 1, 2, 5, 12};
+    list("##slide", kSlides, now.slide,
+         tr("No slide\0Up an octave\0Up 5\0Up 2\0Up 1\0Down 1\0Down 2\0Down 5\0Down an octave\0"), 125,
+         [](cw::NoteFx& fx, int v) { fx.slide = int8_t(v); });
+    static constexpr int kArps[] = {0, 0x47, 0x37, 0x45, 0x70, 0xC0};
+    list("##arp", kArps, now.arp, tr("No arpeggio\0Major chord\0Minor chord\0Suspended\0Fifth\0Octave\0"), 125,
+         [](cw::NoteFx& fx, int v) { fx.arp = uint8_t(v); });
+    static constexpr int kEchoes[] = {0, 1, 2, 3};
+    list("##echo", kEchoes, now.echo, tr("No echo\0Short echo\0Echo\0Long echo\0"), 100,
+         [](cw::NoteFx& fx, int v) { fx.echo = uint8_t(v); });
+    list("##duty", kEchoes, now.duty, tr("Usual width\0Pulse 12.5%\0Pulse 25%\0Pulse 50%\0"), 110,
+         [](cw::NoteFx& fx, int v) { fx.duty = uint8_t(v); });
+    ImGui::SetItemTooltip("%s", tr("Changes pulse sounds only."));
+    ImGui::EndDisabled();
+}
+
 std::string channelLabel(int channel) {
     return tr("Ch ") + std::to_string(channel + 1) + (channel % 16 == cw::kDrumChannel ? tr(" drums") : "");
 }
@@ -250,6 +287,7 @@ void songBar(App& app) {
     ImGui::SetNextItemWidth(px(120));
     ImGui::Combo("##strip", &app.strip, tr("Velocity\0Volume\0Expression\0Pan\0Modulation\0Pitch bend\0"));
     ImGui::SetItemTooltip(tr("What the strip below the notes shows and changes"));
+    effectsRow(app);
 }
 
 // The strip below the roll, showing one controller of the channel. Drawing with
@@ -498,6 +536,8 @@ void rollTab(App& app) {
         const ImVec2 a(std::max(x0, origin.x + keys), y(n.key) + 1), b(std::max(x1 - 1, x0 + 1), y(n.key) + row);
         draw->AddRectFilled(a, b, ink(color, faded ? 70 : on ? 255 : 190));
         if (app.editing && n.selected && b.x > a.x) draw->AddRect(a, b, ink(t.text), 0, 0, px(1.5f));
+        if (n.fx.any() && b.x - a.x > px(5))  // a corner marks a note with effects
+            draw->AddTriangleFilled(a, ImVec2(a.x + px(5), a.y), ImVec2(a.x, std::min(b.y, a.y + px(5))), ink(t.text));
         if (on && !p.synth.muted(n.channel)) { sounding[n.key] = true; lit[n.key] = color; }
     }
     {

@@ -605,6 +605,77 @@ static void hardwareLimits() {
     }
 }
 
+static void noteEffects() {
+    Settings cfg;
+    std::vector<float> buffer(2 * 128);
+    auto sing = [&](Synth& s, double seconds) {
+        for (int i = 0; i < int(seconds * 48000 / 128); ++i) s.render(buffer.data(), 128);
+    };
+    auto sounding = [](const Synth& s) {
+        int count = 0;
+        for (const auto& v : s.voices()) count += v.stage != Voice::Stage::Off && v.wait <= 0;
+        return count;
+    };
+    {   // Saved with the song and read back.
+        Song song = newSong();
+        std::vector<Note> notes{{0, 0.5f, 0, 60, 100}, {0, 0.5f, 17, 64, 90}, {1, 1.5f, 0, 60, 100}};
+        notes[0].fx = {-12, 0x47, 2, 1};
+        notes[1].fx = {5, 0, 3, 0};
+        const Song back = parseMidi(writeMidi(withNotes(song, notes)));
+        const auto read = songNotes(back);
+        CHECK(read.size() == 3);
+        for (const Note& n : read)
+            CHECK(n.fx == (n.start >= 1 ? NoteFx{} : n.channel == 0 ? notes[0].fx : notes[1].fx));
+        // Editing again does not pile the messages up.
+        const Song twice = withNotes(back, read);
+        CHECK(std::count_if(twice.events.begin(), twice.events.end(), [](const Event& e) { return e.status == 0xF0; }) == 2);
+    }
+    {   // An echo sounds after the note has gone, and ends.
+        Synth s;
+        s.setSettings(cfg);
+        s.sysex(fxSysex(0, 69, {0, 0, 2, 0}));
+        s.message(0, 0x90, 69, 100);
+        CHECK(s.activeVoices() == 3);
+        sing(s, 0.05);
+        CHECK(sounding(s) == 1);
+        s.message(0, 0x80, 69, 0);
+        sing(s, 0.22);
+        CHECK(sounding(s) == 1);  // the first repeat
+        sing(s, 1.5);
+        CHECK(s.activeVoices() == 0);
+        s.message(0, 0x90, 69, 100);  // used up: the next note is plain
+        CHECK(s.activeVoices() == 1);
+    }
+    {   // A slide and an arpeggio change the pitch heard.
+        auto crossings = [&](const NoteFx& fx, double from, double length) {
+            Synth s;
+            s.setSettings(cfg);
+            if (fx.any()) s.sysex(fxSysex(0, 69, fx));
+            s.message(0, 0x90, 69, 100);
+            sing(s, from);
+            std::vector<float> out(2 * size_t(length * 48000));
+            s.render(out.data(), int(out.size() / 2));
+            int count = 0;
+            for (size_t i = 2; i < out.size(); i += 2) count += out[i - 2] <= 0 && out[i] > 0;
+            return count;
+        };
+        const int plain = crossings({}, 0, 0.05);
+        CHECK(crossings({-12, 0, 0, 0}, 0, 0.05) < plain * 3 / 4);
+        CHECK(crossings({-12, 0, 0, 0}, 0.3, 0.05) <= crossings({}, 0.3, 0.05) + 1);
+        CHECK(crossings({0, 0xC0, 0, 0}, 0, 0.5) > crossings({}, 0, 0.5) * 5 / 4);
+    }
+    {   // Width changes a pulse.
+        Settings pulse;
+        pulse.instruments = InstrumentSet::Commodore64;
+        Synth s;
+        s.setSettings(pulse);
+        s.sysex(fxSysex(0, 60, {0, 0, 0, 1}));
+        s.message(0, 0x90, 60, 100);
+        for (const auto& v : s.voices())
+            if (v.stage != Voice::Stage::Off) CHECK(v.inst.duty == 0.125f && v.inst.pwm == 0);
+    }
+}
+
 static void soundOptions() {
     {   // Comparing two sounds changes the instruments and leaves the rest alone.
         SoundPreset a, b;
@@ -1934,6 +2005,7 @@ const struct { const char* name; void (*run)(); } kGroups[] = {
     {"updates", updates},
     {"consoleSound", consoleSound},
     {"playlistAndVisuals", playlistAndVisuals},
+    {"noteEffects", noteEffects},
     {"soundOptions", soundOptions},
     {"hardwareLimits", hardwareLimits},
     {"video", video},

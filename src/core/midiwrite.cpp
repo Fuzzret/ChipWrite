@@ -56,6 +56,9 @@ Song withNotes(const Song& song, const std::vector<Note>& notes) {
     std::vector<std::pair<int, Event>> events;
     for (const Event& e : song.events) {
         const int kind = e.status & 0xF0;
+        int channel = 0, key = 0;
+        NoteFx fx;
+        if (e.status == 0xF0 && readFx(e.sysex, channel, key, fx)) continue;  // written again with the notes
         if (e.status == 0xF0 || (kind != 0x80 && kind != 0x90)) events.emplace_back(1, e);
     }
     double end = 0;
@@ -72,6 +75,14 @@ Song withNotes(const Song& song, const std::vector<Note>& notes) {
         off.status = uint8_t(0x80 | (n.channel & 15));
         off.d2 = 0;
         end = std::max(end, off.time);
+        if (n.fx.any()) {  // just ahead of its note
+            Event effect;
+            effect.time = on.time;
+            effect.port = on.port;
+            effect.status = 0xF0;
+            effect.sysex = fxSysex(n.channel, n.key, n.fx);
+            events.emplace_back(2, effect);
+        }
         events.emplace_back(2, on);
         events.emplace_back(0, off);
     }

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <complex>
 
 namespace cw {
@@ -51,8 +52,14 @@ std::vector<Note> songNotes(const Song& song) {
     std::vector<Note> notes;
     std::array<std::array<int, 128>, 32> open;
     for (auto& c : open) c.fill(-1);
+    std::map<int, NoteFx> waiting;  // effects, for the note about to start
     for (const Event& e : song.events) {
         const int kind = e.status & 0xF0;
+        if (e.status == 0xF0) {
+            int channel = 0, key = 0;
+            NoteFx fx;
+            if (readFx(e.sysex, channel, key, fx)) waiting[channel * 128 + key] = fx;
+        }
         if (kind != 0x80 && kind != 0x90) continue;
         const int channel = (e.port & 1) * 16 + (e.status & 15), key = e.d1 & 127;
         int& index = open[channel][key];
@@ -61,6 +68,10 @@ std::vector<Note> songNotes(const Song& song) {
         if (kind == 0x90 && e.d2) {
             index = int(notes.size());
             notes.push_back({float(e.time), float(song.duration), uint8_t(channel), uint8_t(key), e.d2});
+            if (const auto found = waiting.find(channel * 128 + key); found != waiting.end()) {
+                notes.back().fx = found->second;
+                waiting.erase(found);
+            }
         }
     }
     return notes;

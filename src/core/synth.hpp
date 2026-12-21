@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "instruments.hpp"
+#include "midi.hpp"
 #include "pack.hpp"
 #include "soundfont.hpp"
 
@@ -94,6 +95,10 @@ struct Voice {
     float modLevel = 0, tremolo = 1, filter = 0;  // SoundFont: modulation envelope, and as the last block ended
     bool fading = false;                          // SoundFont: ends in a few milliseconds
     bool silenced = false;      // no hardware channel for it just now
+    NoteFx fx{};
+    bool echo = false;          // a quieter repeat of a note
+    float wait = 0;             // seconds before it starts
+    float late = 0, offIn = -1; // how far behind the key it is, and until it lets go
     const Sample* recording = nullptr;  // set for the SNES and Amiga styled sets
     int source = -1;                    // which of them it is
     float offset = 0;                   // the constant part of an FM voice, taken out
@@ -169,6 +174,7 @@ private:
     bool fontActive(int channel) const;
     Voice* allocate(bool full);
     void shareChannels();
+    void addEffects(uint64_t after, const NoteFx& fx);
     bool startFontVoices(int channel, int key, int velocity);
     void renderBlock(float* stereo, int frames);
     void renderFontVoice(Voice& v, float* stereo, int frames, float& peak);
@@ -185,6 +191,7 @@ private:
     std::array<double, kVoices> chaseStart_{};
     float lpLeft_ = 0, lpRight_ = 0;
     double lfo_ = 0;
+    std::array<NoteFx, kChannels * 128> fx_{};  // for the next note on each key
     uint64_t clock_ = 0;  // samples rendered, which paces the arpeggios
     bool sccMode_ = false;
     std::array<Wave, 128> userWaves_{};

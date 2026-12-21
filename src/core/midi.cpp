@@ -56,6 +56,22 @@ struct Raw {
 
 }  // namespace
 
+std::vector<uint8_t> fxSysex(int channel, int key, const NoteFx& fx) {
+    return {0x7D, 'C', 'W', 1, uint8_t(channel & 31), uint8_t(key & 127), uint8_t(fx.slide + 64),
+            uint8_t(fx.arp >> 4), uint8_t(fx.arp & 15), fx.echo, fx.duty, 0xF7};
+}
+
+bool readFx(const std::vector<uint8_t>& d, int& channel, int& key, NoteFx& fx) {
+    if (d.size() < 11 || d[0] != 0x7D || d[1] != 'C' || d[2] != 'W' || d[3] != 1) return false;
+    channel = d[4] & 31;
+    key = d[5] & 127;
+    fx.slide = int8_t(std::clamp(int(d[6]) - 64, -24, 24));
+    fx.arp = uint8_t((d[7] & 15) << 4 | (d[8] & 15));
+    fx.echo = d[9] <= 3 ? d[9] : 0;
+    fx.duty = d[10] <= 3 ? d[10] : 0;
+    return true;
+}
+
 Song parseMidi(const std::vector<uint8_t>& data) {
     size_t start = 0;
     // RIFF (.rmi) and MacBinary files wrap an ordinary file in a short header.

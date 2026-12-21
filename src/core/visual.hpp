@@ -27,6 +27,7 @@ struct Note {
     uint8_t channel;   // 0..31
     uint8_t key, velocity;
     bool selected = false;  // in the editor; not saved
+    NoteFx fx{};
 };
 
 // Sorted by start time.

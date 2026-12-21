@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "smooth.hpp"
 
@@ -10,6 +11,31 @@ namespace {
 constexpr double kTau = 6.283185307179586;
 constexpr int kBlock = 128;  // pitch, tone and filters move this often, in samples
 constexpr int kArpRate = 30;  // notes a second when they take turns on one channel
+constexpr float kEchoApart[] = {0.12f, 0.25f, 0.375f};  // seconds
+constexpr double kSlideTime = 0.15;                     // seconds to arrive at the note
+
+// Semitones a note's own effects put it away from its key just now.
+double fxPitch(const NoteFx& fx, double age) {
+    double away = fx.slide * std::max(0.0, 1 - age / kSlideTime);
+    if (fx.arp) {
+        const int x = fx.arp >> 4, y = fx.arp & 15, turn = int(age * kArpRate) % (y ? 3 : 2);
+        away += turn == 0 ? 0 : turn == 1 ? x : y;
+    }
+    return away;
+}
+
+// Gives a pulse sound another width; anything else is left as it is.
+void applyDuty(Instrument& in, int duty) {
+    if (!duty) return;
+    if (in.osc == Osc::PsgPulse) {
+        in.duty = duty == 1 ? 0.125f : duty == 2 ? 0.25f : 0.5f;
+        in.pwm = 0;
+    } else if (in.osc == Osc::Table && (in.wave == kSquare || in.wave == kPulse25 || in.wave == kPulse12)) {
+        in.wave = duty == 1 ? kPulse12 : duty == 2 ? kPulse25 : kSquare;
+        in.strikeWave = -1;
+        in.strikeTime = 0;
+    }
+}
 
 const SmoothWave& smoothWave(int id) {
     static const std::vector<SmoothWave> waves = [] {
@@ -76,6 +102,7 @@ void Synth::reset() {
     resetChannels();
     for (auto& v : voices_) v = Voice{};
     sccMode_ = false;
+    fx_ = {};
     userWaves_ = {};
     userDefined_ = {};
     system_ = System::GM;
@@ -153,8 +180,10 @@ void Synth::setSettings(const Settings& s) {
         sample(0, 440);  // made now, not while a note is waiting
     if (engineChanged) silence();
     for (auto& v : voices_)
-        if (v.stage != Voice::Stage::Off && v.userWave < 0 && !v.region)
+        if (v.stage != Voice::Stage::Off && v.userWave < 0 && !v.region) {
             v.inst = instrumentFor(v.channel, v.key, v.drum);
+            applyDuty(v.inst, v.fx.duty);
+        }
 }
 
 void Synth::message(uint8_t port, uint8_t status, uint8_t d1, uint8_t d2) {
@@ -206,6 +235,14 @@ void Synth::sccMessage(const std::vector<uint8_t>& data) {
 }
 
 void Synth::sysex(const std::vector<uint8_t>& data) {
+    {
+        int channel = 0, key = 0;
+        NoteFx fx;
+        if (readFx(data, channel, key, fx)) {
+            fx_[size_t(channel) * 128 + size_t(key)] = fx;
+            return;
+        }
+    }
     if (data.size() >= 4 && data[0] == 0x7D && data[1] == 0x77 && data[2] == 0x57 && data[3] == 0x33) {
         sccMessage(data);
         return;
@@ -360,7 +397,7 @@ void Synth::renderFontVoice(Voice& v, float* stereo, int frames, float& peak) {
                                      (c.fineTune - 8192) / 8192.0;
     const double cents = g[7] * v.modLevel + g[5] * modLfo +
                          (g[6] + 50 * (r.byWheel * c.mod + r.byPressure * c.pressure) / 127) * vibLfo;
-    const double semitones = (key - r.rootKey) * r.keyScale + g[51] + g[52] / 100 + bend + cents / 100;
+    const double semitones = (key - r.rootKey) * r.keyScale + g[51] + g[52] / 100 + bend + cents / 100 + (v.drum ? 0 : fxPitch(v.fx, v.age));
     const double step = r.sampleRate * std::pow(2.0, std::min(semitones, 96.0) / 12) * dt;
 
     // Envelope times are for a 100 dB fall.
@@ -452,13 +489,22 @@ void Synth::noteOn(int ch, int key, int velocity) {
     // Retriggering a key releases the old voice; drums replace it outright.
     for (auto& v : voices_) {
         if (v.stage == Voice::Stage::Off || v.channel != ch || v.key != key) continue;
+        if (v.echo) {
+            if (v.held && v.offIn < 0) v.offIn = v.late;
+            continue;
+        }
         if (c.drums) cut(v);
         else if (v.held) release(v);
     }
     if (c.drums && (key == 42 || key == 44))  // closing the hi-hat ends the open one
         for (auto& v : voices_)
             if (v.stage != Voice::Stage::Off && v.channel == ch && v.drum && v.key == 46 && !v.region) cut(v);
-    if (fontActive(ch) && startFontVoices(ch, key, velocity)) return;
+    const NoteFx fx = std::exchange(fx_[size_t(ch) * 128 + size_t(key & 127)], NoteFx{});
+    const uint64_t before = serial_;
+    if (fontActive(ch) && startFontVoices(ch, key, velocity)) {
+        addEffects(before, fx);
+        return;
+    }
 
     // Free voice, else the oldest released one, else the oldest of all.
     const bool fm = engineFor(ch) == Engine::Fm && !sccMode_;
@@ -487,6 +533,30 @@ void Synth::noteOn(int ch, int key, int velocity) {
     v.engine.noise = v.noise;
     *best = v;
     if (chasing_) chaseStart_[best - voices_.data()] = chaseEvent_;
+    addEffects(before, fx);
+}
+
+// Puts a note's effects on the voices it has just started.
+void Synth::addEffects(uint64_t after, const NoteFx& fx) {
+    if (!fx.any()) return;
+    std::array<Voice*, 16> started{};
+    int count = 0;
+    for (auto& v : voices_)
+        if (v.stage != Voice::Stage::Off && v.serial > after && !v.echo && count < 16) started[size_t(count++)] = &v;
+    for (int i = 0; i < count; ++i) {
+        Voice& v = *started[size_t(i)];
+        v.fx = fx;
+        if (!v.region && v.userWave < 0) applyDuty(v.inst, fx.duty);
+    }
+    if (!fx.echo || chasing_) return;
+    for (int i = 0; i < count; ++i)
+        for (int n = 1; n <= 2; ++n) {
+            Voice again = *started[size_t(i)];
+            again.echo = true;
+            again.wait = again.late = kEchoApart[fx.echo - 1] * float(n);
+            again.velocity *= n == 1 ? 0.5f : 0.25f;
+            *allocate(false) = again;
+        }
 }
 
 // Ends a drum at once, but without the click of stopping dead.
@@ -506,7 +576,8 @@ void Synth::noteOff(int ch, int key) {
     for (auto& v : voices_) {
         if (v.stage == Voice::Stage::Off || v.channel != ch || v.key != key || !v.held) continue;
         if (v.drum && !(v.region && v.region->loopMode)) { v.held = false; continue; }  // drums ring out
-        release(v);
+        if (!v.echo) release(v);
+        else if (v.offIn < 0) v.offIn = v.late;  // lets go as far behind as it began
     }
 }
 
@@ -738,7 +809,7 @@ void Synth::shareChannels() {
     int toneCount[2] = {0, 0}, drumCount = 0;
     for (auto& v : voices_) {
         v.silenced = false;
-        if (!limited || v.stage == Voice::Stage::Off || v.region || v.userWave >= 0 || v.kind != Engine::Wavetable)
+        if (!limited || v.stage == Voice::Stage::Off || v.wait > 0 || v.region || v.userWave >= 0 || v.kind != Engine::Wavetable)
             continue;
         if (!v.drum) {
             const int kind = usesSecond(settings_.instruments, v.inst) ? 1 : 0;
@@ -768,7 +839,7 @@ void Synth::shareChannels() {
         auto* first = tones[kind].data();
         auto* last = first + toneCount[kind];
         // Keys still down come first; release tails and pedalled notes fill what is spare, newest first.
-        auto* tails = std::partition(first, last, [](const Voice* v) { return v->held; });
+        auto* tails = std::partition(first, last, [](const Voice* v) { return v->held && !v->echo; });
         int held = int(tails - first);
         if (machine.shared && kind == 0) {
             // A drum that has mostly died away gives its channel back if a note wants it.
@@ -817,6 +888,11 @@ void Synth::renderBlock(float* stereo, int frames) {
 
     for (auto& v : voices_) {
         if (v.stage == Voice::Stage::Off) continue;
+        if (v.offIn >= 0 && (v.offIn -= float(frames * dt)) <= 0) {
+            v.offIn = -1;
+            if (v.held) release(v);
+        }
+        if (v.wait > 0 && (v.wait -= float(frames * dt)) > 0) continue;
         if (v.region) {
             renderFontVoice(v, stereo, frames, peak[v.channel]);
             continue;
@@ -856,7 +932,7 @@ void Synth::renderBlock(float* stereo, int frames) {
                 vib += own->vibrato * std::sin((v.age - own->vibratoDelay) * own->vibratoRate * kTau);
             if (own->arpLength > 1) arp = own->arp[size_t(v.age * own->arpRate) % own->arpLength];
         }
-        const double note = v.key + in.transpose + arp + bend + detune + tune + vib;
+        const double note = v.key + in.transpose + arp + bend + detune + tune + vib + (v.drum ? 0 : fxPitch(v.fx, v.age));
         const double step = 440.0 * std::pow(2.0, (note - 69) / 12) * dt;
         const Wave& w = scc ? userWaves_[v.userWave] : own ? own->wave : in.wave == kCustomWave ? settings_.custom : wave(in.wave);
         const double index = fm ? in.index * (in.indexSustain + (1 - in.indexSustain) *

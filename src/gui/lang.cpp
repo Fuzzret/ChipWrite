@@ -308,6 +308,12 @@ const std::map<std::string_view, const char*> kJapanese = {
     {"%d s"sv, "%d 秒"},
     {"For NSF, GBS and SPC files that do not say how long a song is. Applies from the next song."sv, "曲の長さの情報がない NSF、GBS、SPC ファイルに使います。次の曲から有効です。"},
     {"60 fps"sv, "60 fps"},
+    {"Selected notes:"sv, "選んだ音符:"},
+    {"No slide\0Up an octave\0Up 5\0Up 2\0Up 1\0Down 1\0Down 2\0Down 5\0Down an octave\0"sv, "スライドなし\0下から 1 オクターブ\0下から 5\0下から 2\0下から 1\0上から 1\0上から 2\0上から 5\0上から 1 オクターブ\0"},
+    {"No arpeggio\0Major chord\0Minor chord\0Suspended\0Fifth\0Octave\0"sv, "アルペジオなし\0メジャー\0マイナー\0サスフォー\0""5度\0オクターブ\0"},
+    {"No echo\0Short echo\0Echo\0Long echo\0"sv, "エコーなし\0短いエコー\0エコー\0長いエコー\0"},
+    {"Usual width\0Pulse 12.5%\0Pulse 25%\0Pulse 50%\0"sv, "元の幅\0パルス 12.5%\0パルス 25%\0パルス 50%\0"},
+    {"Changes pulse sounds only."sv, "パルス波の音だけが変わります。"},
     {"Show lyrics"sv, "歌詞を表示"},
 };
 

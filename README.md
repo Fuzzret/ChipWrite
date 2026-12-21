@@ -83,6 +83,8 @@ makes the same zips locally.
   instruments, tempo, loop sections, undo and redo, saving as MIDI (the first save over an
   existing file keeps the original beside it as `.bak`)
 - Volume, expression, pan, modulation and pitch bend drawn as curves under the notes
+- Effects on single notes: slides, arpeggios, echo and pulse width. MIDI files keep them;
+  other players leave them out
 - Recording from a MIDI keyboard, with a metronome and snapping to the beat
 - Export to a tracker module (.xm), with the instruments as samples
 - Skins that change the whole look, including your own with a background picture

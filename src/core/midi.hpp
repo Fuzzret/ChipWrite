@@ -15,6 +15,21 @@ struct Event {
     std::vector<uint8_t> sysex;
 };
 
+// What the editor can add to one note. Saved in MIDI files as a SysEx message
+// of ChipWrite's own just before the note, which other players pass over.
+struct NoteFx {
+    int8_t slide = 0;  // semitones the pitch starts away from the note, gliding in
+    uint8_t arp = 0;   // two intervals, x * 16 + y, cycled after the note as trackers do
+    uint8_t echo = 0;  // 0 none, else 1 to 3: ever further apart
+    uint8_t duty = 0;  // pulse sounds only: 0 as it is, 1 12.5%, 2 25%, 3 50%
+    bool any() const { return slide || arp || echo || duty; }
+    bool operator==(const NoteFx&) const = default;
+};
+// The SysEx data (no leading F0) for a note; `channel` is 0 to 31.
+std::vector<uint8_t> fxSysex(int channel, int key, const NoteFx& fx);
+// False if the data is not such a message.
+bool readFx(const std::vector<uint8_t>& data, int& channel, int& key, NoteFx& fx);
+
 struct Lyric {
     double time = 0;
     std::string text;         // bytes as stored in the file
